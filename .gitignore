@@ -1,0 +1,30 @@
+
+# Dépendances
+node_modules/
+
+# Variables d'environnement et secrets
+.env
+.env.*
+!.env.example
+
+# Fichiers générés
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Logs
+*.log
+npm-debug.log*
+
+# Fichiers locaux
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Fichiers téléversés et données locales
+uploads/
+storage/uploads/
+*.sqlite
+*.db

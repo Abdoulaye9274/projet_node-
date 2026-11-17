@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { findRoute, type Route, resolveRoute } from "../src/router.ts";
+import { findRoute, type Route, resolveRoute, matchPath, extractParams } from "../src/router.ts";
 
 describe("Routeur HTTP", () => {
     it("retrouve une route avec sa méthode et son chemin", () => {
@@ -85,5 +85,179 @@ describe("Routeur HTTP", () => {
         const result = resolveRoute(routes, "DELETE", "/journeys");
 
         expect(result.allowedMethods).toEqual(["GET", "POST"]);
+    });
+});
+describe("Routes dynamiques", () => {
+    it("accepte un paramètre dynamique", () => {
+        expect(
+            matchPath("/journeys/{id}", "/journeys/12")
+        ).toBe(true);
+    });
+
+    it("refuse un paramètre vide", () => {
+        expect(
+            matchPath("/journeys/{id}", "/journeys/")
+        ).toBe(false);
+    });
+
+    it("refuse un chemin différent", () => {
+        expect(
+            matchPath("/journeys/{id}", "/users/12")
+        ).toBe(false);
+    });
+
+    it("accepte plusieurs paramètres dynamiques", () => {
+        expect(
+            matchPath(
+                "/journeys/{id}/steps/{stepId}",
+                "/journeys/12/steps/3"
+            )
+        ).toBe(true);
+    });
+    it("donne la priorité à une route statique", () => {
+        const routes: Route[] = [
+            {
+                method: "GET",
+                path: "/journeys/{id}",
+                handler: () => "Carnet dynamique",
+            },
+            {
+                method: "GET",
+                path: "/journeys/latest",
+                handler: () => "Dernier carnet",
+            },
+        ];
+
+        const result = findRoute(routes, "GET", "/journeys/latest");
+
+        expect(result?.handler()).toBe("Dernier carnet");
+    });
+    it("retrouve une route dynamique", () => {
+        const routes: Route[] = [
+            {
+                method: "GET",
+                path: "/journeys/{id}",
+                handler: () => "Détail du carnet",
+            },
+        ];
+
+        const result = findRoute(routes, "GET", "/journeys/12");
+
+        expect(result?.handler()).toBe("Détail du carnet");
+    });
+    it("retourne 405 pour une méthode refusée sur une route dynamique", () => {
+        const routes: Route[] = [
+            {
+                method: "GET",
+                path: "/journeys/{id}",
+                handler: () => "Détail du carnet",
+            },
+        ];
+
+        const result = resolveRoute(routes, "DELETE", "/journeys/12");
+
+        expect(result.status).toBe(405);
+        expect(result.allowedMethods).toEqual(["GET"]);
+    });
+    it("retourne 404 si aucun chemin dynamique ne correspond", () => {
+        const routes: Route[] = [
+            {
+                method: "GET",
+                path: "/journeys/{id}",
+                handler: () => "Détail du carnet",
+            },
+        ];
+
+        const result = resolveRoute(routes, "GET", "/users/12");
+
+        expect(result.status).toBe(404);
+    });
+    it("extrait les paramètres d'une route dynamique", () => {
+        const params = extractParams(
+            "/journeys/{journeyId}/steps/{stepId}",
+            "/journeys/12/steps/3"
+        );
+
+        expect(params).toEqual({
+            journeyId: "12",
+            stepId: "3",
+        });
+    });
+    it("transmet les paramètres extraits dans le résultat", () => {
+        const routes: Route[] = [
+            {
+                method: "GET",
+                path: "/journeys/{id}",
+                handler: () => "Détail du carnet",
+            },
+        ];
+
+        const result = resolveRoute(routes, "GET", "/journeys/12");
+
+        expect(result.status).toBe(200);
+        expect(result.params).toEqual({ id: "12" });
+    });
+    it("reconnaît un paramètre suivi de .json", () => {
+        expect(matchPath("/files/{nom}.json", "/files/rapport.json")).toBe(true);
+
+        expect(matchPath("/files/{nom}.json", "/files/.json")).toBe(false);
+
+        expect(matchPath("/files/{nom}.json", "/files/rapport.pdf")).toBe(false);
+    });
+    it("extrait la valeur d'un paramètre suivi de .json", () => {
+        const routes: Route[] = [
+            {
+                method: "GET",
+                path: "/files/{nom}.json",
+                handler: () => "Fichier JSON",
+            },
+        ];
+
+        const result = resolveRoute(
+            routes,
+            "GET",
+            "/files/rapport.json"
+        );
+
+        expect(result.status).toBe(200);
+        expect(result.params).toEqual({
+            nom: "rapport",
+        });
+    });
+    it("reconnaît une capture de plusieurs segments", () => {
+        expect(
+            matchPath(
+                "/files/{chemin...}",
+                "/files/images/voyages/photo.jpg"
+            )
+        ).toBe(true);
+
+        expect(
+            matchPath("/files/{chemin...}", "/files/")
+        ).toBe(false);
+
+        expect(
+            matchPath("/files/{chemin...}", "/users/photo.jpg")
+        ).toBe(false);
+    });
+    it("extrait une capture de plusieurs segments", () => {
+        const routes: Route[] = [
+            {
+                method: "GET",
+                path: "/files/{chemin...}",
+                handler: () => "Fichier",
+            },
+        ];
+
+        const result = resolveRoute(
+            routes,
+            "GET",
+            "/files/images/voyages/photo.jpg"
+        );
+
+        expect(result.status).toBe(200);
+        expect(result.params).toEqual({
+            chemin: "images/voyages/photo.jpg",
+        });
     });
 });

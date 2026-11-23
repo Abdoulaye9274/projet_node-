@@ -1,0 +1,32 @@
+# Base PostgreSQL de développement de l'application.
+#
+# Les valeurs viennent du fichier .env placé à côté de ce fichier (jamais versionné) :
+#   POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB → lues ici, pour créer la base dans le conteneur
+#   DATABASE_URL                                  → lue par l'API (voir packages/framework/.env.example)
+#
+# Démarrer : docker compose up -d     Arrêter : docker compose down
+name: carnet-voyage
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      # `:?` fait échouer docker compose si la variable manque : aucun mot de passe par défaut.
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER doit être défini dans .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD doit être défini dans .env}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB doit être défini dans .env}
+    ports:
+      # Lié à 127.0.0.1 : la base est joignable depuis cette machine, jamais depuis le réseau.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # Volume nommé : les données survivent à un `docker compose down` et au redémarrage.
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  db-data:

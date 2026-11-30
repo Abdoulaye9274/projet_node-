@@ -1,0 +1,95 @@
+import { describe, it, expect, expectTypeOf } from "vitest";
+import { QueryBuilderError } from "../src/orm/query-errors.ts";
+import {
+    boolean,
+    columnSql,
+    defineTable,
+    integer,
+    nullable,
+    text,
+    timestamp,
+    type Column,
+} from "../src/orm/schema.ts";
+import { renderSql } from "../src/orm/sql.ts";
+
+describe("Types de colonnes", () => {
+    it("integer accepte un entier et refuse le reste", () => {
+        const type = integer();
+
+        expect(type.check(42)).toBe(true);
+        expect(type.check(4.2)).toBe(false);
+        expect(type.check("42")).toBe(false);
+        expect(type.check(null)).toBe(false);
+        expect(type.description).toBe("un entier");
+    });
+
+    it("text accepte une chaîne et refuse le reste", () => {
+        const type = text();
+
+        expect(type.check("Islande")).toBe(true);
+        expect(type.check(42)).toBe(false);
+        expect(type.description).toBe("un texte");
+    });
+
+    it("boolean accepte un booléen et refuse le reste", () => {
+        const type = boolean();
+
+        expect(type.check(false)).toBe(true);
+        expect(type.check("false")).toBe(false);
+        expect(type.description).toBe("un booléen");
+    });
+
+    it("timestamp accepte une Date et refuse une date écrite en texte", () => {
+        const type = timestamp();
+
+        expect(type.check(new Date("2026-11-24T10:00:00Z"))).toBe(true);
+        expect(type.check("2026-11-24T10:00:00Z")).toBe(false);
+        expect(type.description).toBe("une date");
+    });
+
+    it("nullable accepte null en plus des valeurs du type d'origine", () => {
+        const type = nullable(text());
+
+        expect(type.check(null)).toBe(true);
+        expect(type.check("Islande")).toBe(true);
+        expect(type.check(undefined)).toBe(false);
+        expect(type.check(42)).toBe(false);
+        expect(type.description).toBe("un texte ou null");
+    });
+});
+
+describe("Déclaration d'une table", () => {
+    const journeys = defineTable("journeys", {
+        id: integer(),
+        summary: nullable(text()),
+    });
+
+    it("expose une colonne par clé déclarée, rattachée à sa table", () => {
+        expect(journeys.name).toBe("journeys");
+        expect(journeys.columns.id).toMatchObject({ table: "journeys", name: "id" });
+        expect(journeys.columns.summary).toMatchObject({ table: "journeys", name: "summary" });
+    });
+
+    it("donne à chaque colonne le type TypeScript de sa déclaration", () => {
+        expectTypeOf(journeys.columns.id).toEqualTypeOf<Column<number>>();
+        expectTypeOf(journeys.columns.summary).toEqualTypeOf<Column<string | null>>();
+    });
+
+    it("écrit une colonne sous son nom qualifié", () => {
+        expect(renderSql(columnSql(journeys.columns.summary)).text).toBe('"journeys"."summary"');
+    });
+
+    it("refuse un nom de table invalide dès la déclaration", () => {
+        expect(() => defineTable("journeys; DROP TABLE users", { id: integer() })).toThrow(QueryBuilderError);
+    });
+
+    it("refuse un nom de colonne invalide dès la déclaration", () => {
+        expect(() => defineTable("journeys", { "created at": timestamp() })).toThrow(QueryBuilderError);
+    });
+
+    it("refuse une table sans colonne", () => {
+        expect(() => defineTable("journeys", {})).toThrow(
+            new QueryBuilderError("La table « journeys » doit déclarer au moins une colonne."),
+        );
+    });
+});

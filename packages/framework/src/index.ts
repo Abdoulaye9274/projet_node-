@@ -12,3 +12,37 @@ export {
 } from "./orm/database.ts";
 export type { CompiledQuery } from "./orm/compiled-query.ts";
 export { DatabaseConfigError, DatabaseError } from "./orm/errors.ts";
+
+// Query Builder. `sql.ts` (l'assemblage du texte SQL) n'est volontairement pas exporté.
+export {
+    defineTable,
+    integer,
+    text,
+    boolean,
+    timestamp,
+    nullable,
+    type Column,
+    type ColumnType,
+    type ColumnTypes,
+    type Table,
+} from "./orm/schema.ts";
+export {
+    eq,
+    ne,
+    lt,
+    lte,
+    gt,
+    gte,
+    like,
+    ilike,
+    contains,
+    isNull,
+    isNotNull,
+    inList,
+    and,
+    or,
+    type Condition,
+} from "./orm/conditions.ts";
+export { from, type Row, type Selection, type SelectQuery, type SortDirection } from "./orm/query-builder.ts";
+export { fetchAll, fetchFirst } from "./orm/fetch.ts";
+export { QueryBuilderError, QueryResultError } from "./orm/query-errors.ts";

@@ -1,0 +1,53 @@
+import { describe, it, expect, vi } from "vitest";
+import { eq } from "../src/orm/conditions.ts";
+import type { QueryExecutor } from "../src/orm/database.ts";
+import { fetchAll, fetchFirst } from "../src/orm/fetch.ts";
+import { from } from "../src/orm/query-builder.ts";
+import { QueryResultError } from "../src/orm/query-errors.ts";
+import { defineTable, integer, text } from "../src/orm/schema.ts";
+
+const journeys = defineTable("journeys", { id: integer(), title: text() });
+
+// Un faux exécuteur : les tests ne dépendent d'aucune base démarrée.
+function fakeExecutor(rows: unknown[]) {
+    const execute = vi.fn<QueryExecutor["execute"]>().mockResolvedValue({ rows, rowCount: rows.length });
+
+    return { executor: { execute }, execute };
+}
+
+describe("fetchAll", () => {
+    it("envoie le SQL et ses valeurs liées, et renvoie des lignes typées", async () => {
+        const { executor, execute } = fakeExecutor([{ id: 1, title: "Islande" }]);
+
+        const rows = await fetchAll(executor, from(journeys).where(eq(journeys.columns.id, 1)));
+
+        expect(execute).toHaveBeenCalledWith({
+            text: 'SELECT "journeys"."id" AS "id", "journeys"."title" AS "title" FROM "journeys" WHERE "journeys"."id" = $1',
+            values: [1],
+        });
+        expect(rows).toEqual([{ id: 1, title: "Islande" }]);
+    });
+
+    it("lève une QueryResultError si une ligne ne correspond pas au schéma", async () => {
+        const { executor } = fakeExecutor([{ id: "1", title: "Islande" }]);
+
+        await expect(fetchAll(executor, from(journeys))).rejects.toBeInstanceOf(QueryResultError);
+    });
+});
+
+describe("fetchFirst", () => {
+    it("limite la requête à une ligne et renvoie cette ligne", async () => {
+        const { executor, execute } = fakeExecutor([{ id: 1, title: "Islande" }]);
+
+        const row = await fetchFirst(executor, from(journeys));
+
+        expect(execute.mock.calls[0]?.[0].values).toEqual([1]);
+        expect(row).toEqual({ id: 1, title: "Islande" });
+    });
+
+    it("renvoie undefined quand la requête ne renvoie aucune ligne", async () => {
+        const { executor } = fakeExecutor([]);
+
+        expect(await fetchFirst(executor, from(journeys))).toBeUndefined();
+    });
+});

@@ -4,6 +4,7 @@ import {
     conditionToSql,
     contains,
     eq,
+    eqColumn,
     gt,
     gte,
     ilike,
@@ -29,6 +30,11 @@ const journeys = defineTable("journeys", {
 
 const { id, title, summary, visibility } = journeys.columns;
 
+const steps = defineTable("steps", {
+    journey_id: integer(),
+    previous_step_id: nullable(integer()),
+});
+
 function render(condition: Condition) {
     return renderSql(conditionToSql(condition));
 }
@@ -52,6 +58,24 @@ describe("Comparaisons", () => {
             text: '"journeys"."visibility" = $1',
             values: [attack],
         });
+    });
+});
+
+describe("Comparaison de deux colonnes", () => {
+    it("eqColumn compare deux colonnes sans aucune valeur liée", () => {
+        expect(render(eqColumn(steps.columns.journey_id, id))).toEqual({
+            text: '"steps"."journey_id" = "journeys"."id"',
+            values: [],
+        });
+    });
+
+    it("eqColumn accepte une colonne nullable d'un côté ou de l'autre", () => {
+        expect(render(eqColumn(steps.columns.previous_step_id, id)).text).toBe(
+            '"steps"."previous_step_id" = "journeys"."id"',
+        );
+        expect(render(eqColumn(id, steps.columns.previous_step_id)).text).toBe(
+            '"journeys"."id" = "steps"."previous_step_id"',
+        );
     });
 });
 

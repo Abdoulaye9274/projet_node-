@@ -21,6 +21,7 @@ export {
     boolean,
     timestamp,
     nullable,
+    orNull,
     type Column,
     type ColumnType,
     type ColumnTypes,
@@ -33,6 +34,7 @@ export {
     lte,
     gt,
     gte,
+    eqColumn,
     like,
     ilike,
     contains,
@@ -43,6 +45,24 @@ export {
     or,
     type Condition,
 } from "./orm/conditions.ts";
-export { from, type Row, type Selection, type SelectQuery, type SortDirection } from "./orm/query-builder.ts";
-export { fetchAll, fetchFirst } from "./orm/fetch.ts";
+export {
+    countAll,
+    count,
+    countDistinct,
+    sum,
+    avg,
+    min,
+    max,
+    type Aggregate,
+    type Expression,
+} from "./orm/expressions.ts";
+export {
+    from,
+    type ReadQuery,
+    type Row,
+    type Selection,
+    type SelectQuery,
+    type SortDirection,
+} from "./orm/query-builder.ts";
+export { fetchAll, fetchFirst, fetchTotal } from "./orm/fetch.ts";
 export { QueryBuilderError, QueryResultError } from "./orm/query-errors.ts";

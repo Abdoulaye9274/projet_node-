@@ -1,8 +1,9 @@
 import { describe, it, expect, expectTypeOf } from "vitest";
-import { contains, eq, isNull, or } from "../src/orm/conditions.ts";
+import { and, contains, eq, eqColumn, isNull, or } from "../src/orm/conditions.ts";
+import { countDistinct } from "../src/orm/expressions.ts";
 import { from } from "../src/orm/query-builder.ts";
 import { QueryBuilderError, QueryResultError } from "../src/orm/query-errors.ts";
-import { defineTable, integer, nullable, text, timestamp } from "../src/orm/schema.ts";
+import { defineTable, integer, nullable, orNull, text, timestamp } from "../src/orm/schema.ts";
 
 const users = defineTable("users", {
     id: integer(),
@@ -12,8 +13,21 @@ const users = defineTable("users", {
 
 const journeys = defineTable("journeys", {
     id: integer(),
+    author_id: integer(),
     title: text(),
     created_at: timestamp(),
+});
+
+const steps = defineTable("steps", {
+    id: integer(),
+    journey_id: integer(),
+    title: text(),
+});
+
+const comments = defineTable("comments", {
+    id: integer(),
+    journey_id: integer(),
+    deleted_at: nullable(timestamp()),
 });
 
 describe("SELECT : colonnes", () => {
@@ -157,5 +171,144 @@ describe("SELECT : lecture des résultats", () => {
             name: "QueryResultError",
             message: "La colonne « id » devrait contenir un entier.",
         });
+    });
+});
+
+describe("SELECT : jointures", () => {
+    it("innerJoin ajoute la table et sa condition de jointure", () => {
+        const query = from(journeys)
+            .select({ title: journeys.columns.title, author: users.columns.email })
+            .innerJoin(users, eqColumn(users.columns.id, journeys.columns.author_id));
+
+        expect(query.toSql()).toEqual({
+            text: 'SELECT "journeys"."title" AS "title", "users"."email" AS "author" FROM "journeys" INNER JOIN "users" ON "users"."id" = "journeys"."author_id"',
+            values: [],
+        });
+    });
+
+    it("leftJoin garde les lignes sans correspondance, dont les colonnes se lisent avec orNull", () => {
+        const query = from(journeys)
+            .select({ id: journeys.columns.id, stepTitle: orNull(steps.columns.title) })
+            .leftJoin(steps, eqColumn(steps.columns.journey_id, journeys.columns.id));
+
+        const row = query.parseRow({ id: 1, stepTitle: null });
+
+        expect(query.toSql().text).toBe(
+            'SELECT "journeys"."id" AS "id", "steps"."title" AS "stepTitle" FROM "journeys" LEFT JOIN "steps" ON "steps"."journey_id" = "journeys"."id"',
+        );
+        expect(row).toEqual({ id: 1, stepTitle: null });
+        expectTypeOf(row).toEqualTypeOf<{ readonly id: number; readonly stepTitle: string | null }>();
+    });
+
+    it("numérote les valeurs dans l'ordre du SQL : celles du ON avant celles du WHERE", () => {
+        const query = from(journeys)
+            .select({ id: journeys.columns.id })
+            .where(eq(journeys.columns.title, "Islande"))
+            .innerJoin(
+                users,
+                and(eqColumn(users.columns.id, journeys.columns.author_id), eq(users.columns.email, "ana@example.com")),
+            );
+
+        expect(query.toSql()).toEqual({
+            text: 'SELECT "journeys"."id" AS "id" FROM "journeys" INNER JOIN "users" ON ("users"."id" = "journeys"."author_id" AND "users"."email" = $1) WHERE "journeys"."title" = $2',
+            values: ["ana@example.com", "Islande"],
+        });
+    });
+});
+
+describe("SELECT : regroupement et agrégats", () => {
+    it("compte les étapes et les commentaires de chaque carnet, et trie par nombre d'étapes", () => {
+        const query = from(journeys)
+            .select({
+                id: journeys.columns.id,
+                title: journeys.columns.title,
+                stepsCount: countDistinct(steps.columns.id),
+                commentsCount: countDistinct(comments.columns.id),
+            })
+            .leftJoin(steps, eqColumn(steps.columns.journey_id, journeys.columns.id))
+            .leftJoin(
+                comments,
+                and(eqColumn(comments.columns.journey_id, journeys.columns.id), isNull(comments.columns.deleted_at)),
+            )
+            .groupBy(journeys.columns.id)
+            .orderBy(countDistinct(steps.columns.id), "desc")
+            .limit(20);
+
+        const row = query.parseRow({ id: 1, title: "Islande", stepsCount: 3, commentsCount: 0 });
+
+        expect(query.toSql()).toEqual({
+            text:
+                'SELECT "journeys"."id" AS "id", "journeys"."title" AS "title", ' +
+                'CAST(COUNT(DISTINCT "steps"."id") AS integer) AS "stepsCount", ' +
+                'CAST(COUNT(DISTINCT "comments"."id") AS integer) AS "commentsCount" ' +
+                'FROM "journeys" ' +
+                'LEFT JOIN "steps" ON "steps"."journey_id" = "journeys"."id" ' +
+                'LEFT JOIN "comments" ON ("comments"."journey_id" = "journeys"."id" AND "comments"."deleted_at" IS NULL) ' +
+                'GROUP BY "journeys"."id" ' +
+                'ORDER BY CAST(COUNT(DISTINCT "steps"."id") AS integer) DESC LIMIT $1',
+            values: [20],
+        });
+        expect(row).toEqual({ id: 1, title: "Islande", stepsCount: 3, commentsCount: 0 });
+        expectTypeOf(row).toEqualTypeOf<{
+            readonly id: number;
+            readonly title: string;
+            readonly stepsCount: number;
+            readonly commentsCount: number;
+        }>();
+    });
+
+    it("enchaîne les colonnes de plusieurs groupBy, et ignore un groupBy vide", () => {
+        const query = from(journeys)
+            .select({ author: journeys.columns.author_id, title: journeys.columns.title })
+            .groupBy(journeys.columns.author_id)
+            .groupBy()
+            .groupBy(journeys.columns.title);
+
+        expect(query.toSql().text).toBe(
+            'SELECT "journeys"."author_id" AS "author", "journeys"."title" AS "title" FROM "journeys" GROUP BY "journeys"."author_id", "journeys"."title"',
+        );
+    });
+});
+
+describe("SELECT : total pour la pagination", () => {
+    it("compte les lignes de la requête sans son tri ni sa pagination, en gardant ses valeurs liées", () => {
+        const query = from(journeys)
+            .select({ id: journeys.columns.id })
+            .where(eq(journeys.columns.title, "Islande"))
+            .orderBy(journeys.columns.id)
+            .limit(20)
+            .offset(40);
+
+        expect(query.total().toSql()).toEqual({
+            text: 'SELECT CAST(COUNT(*) AS integer) AS "total" FROM (SELECT "journeys"."id" AS "id" FROM "journeys" WHERE "journeys"."title" = $1) AS "counted"',
+            values: ["Islande"],
+        });
+    });
+
+    it("compte les groupes, et non les lignes de chaque groupe, quand la requête a un GROUP BY", () => {
+        const query = from(journeys)
+            .select({ author: journeys.columns.author_id, journeys: countDistinct(journeys.columns.id) })
+            .groupBy(journeys.columns.author_id);
+
+        expect(query.total().toSql().text).toBe(
+            'SELECT CAST(COUNT(*) AS integer) AS "total" FROM (SELECT "journeys"."author_id" AS "author", CAST(COUNT(DISTINCT "journeys"."id") AS integer) AS "journeys" FROM "journeys" GROUP BY "journeys"."author_id") AS "counted"',
+        );
+    });
+
+    it("lit le total comme un entier", () => {
+        const total = from(journeys).total();
+
+        expect(total.parseRow({ total: 42 })).toEqual({ total: 42 });
+        expect(() => total.parseRow({ total: "42" })).toThrow(
+            new QueryResultError("La colonne « total » devrait contenir un entier."),
+        );
+    });
+
+    it("laisse la requête d'origine intacte", () => {
+        const query = from(journeys).select({ id: journeys.columns.id }).limit(5);
+
+        query.total();
+
+        expect(query.toSql().values).toEqual([5]);
     });
 });

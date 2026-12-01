@@ -6,6 +6,7 @@ import {
     defineTable,
     integer,
     nullable,
+    orNull,
     text,
     timestamp,
     type Column,
@@ -56,6 +57,13 @@ describe("Types de colonnes", () => {
         expect(type.check(42)).toBe(false);
         expect(type.description).toBe("un texte ou null");
     });
+
+    it("nullable renvoie tel quel un type qui accepte déjà null", () => {
+        const once = nullable(text());
+
+        expect(nullable(once)).toBe(once);
+        expect(nullable(once).description).toBe("un texte ou null");
+    });
 });
 
 describe("Déclaration d'une table", () => {
@@ -66,7 +74,7 @@ describe("Déclaration d'une table", () => {
 
     it("expose une colonne par clé déclarée, rattachée à sa table", () => {
         expect(journeys.name).toBe("journeys");
-        expect(journeys.columns.id).toMatchObject({ table: "journeys", name: "id" });
+        expect(journeys.columns.id).toMatchObject({ kind: "column", table: "journeys", name: "id" });
         expect(journeys.columns.summary).toMatchObject({ table: "journeys", name: "summary" });
     });
 
@@ -77,6 +85,17 @@ describe("Déclaration d'une table", () => {
 
     it("écrit une colonne sous son nom qualifié", () => {
         expect(renderSql(columnSql(journeys.columns.summary)).text).toBe('"journeys"."summary"');
+    });
+
+    it("orNull donne la même colonne, qui accepte en plus null", () => {
+        const title = defineTable("steps", { title: text() }).columns.title;
+        const optionalTitle = orNull(title);
+
+        expect(optionalTitle).toMatchObject({ kind: "column", table: "steps", name: "title" });
+        expect(optionalTitle.type.check(null)).toBe(true);
+        expect(optionalTitle.type.check("Reykjavik")).toBe(true);
+        expect(title.type.check(null)).toBe(false);
+        expectTypeOf(optionalTitle).toEqualTypeOf<Column<string | null>>();
     });
 
     it("refuse un nom de table invalide dès la déclaration", () => {

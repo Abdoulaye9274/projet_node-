@@ -27,6 +27,7 @@ export type Condition =
           readonly operator: ComparisonOperator;
           readonly value: unknown;
       }
+    | { readonly kind: "columnsEqual"; readonly left: Column<unknown>; readonly right: Column<unknown> }
     | { readonly kind: "isNull"; readonly column: Column<unknown> }
     | { readonly kind: "isNotNull"; readonly column: Column<unknown> }
     | { readonly kind: "in"; readonly column: Column<unknown>; readonly values: readonly unknown[] }
@@ -65,6 +66,15 @@ export function gt<T>(column: Column<T>, value: NoInfer<NonNullable<T>>): Condit
 /** `colonne >= valeur` */
 export function gte<T>(column: Column<T>, value: NoInfer<NonNullable<T>>): Condition {
     return compare(column, "gte", value);
+}
+
+/**
+ * `colonne1 = colonne2` : compare deux colonnes entre elles, typiquement dans le ON d'une jointure,
+ * par exemple `eqColumn(steps.columns.journey_id, journeys.columns.id)`. Les deux colonnes doivent avoir
+ * le même type ; l'une ou l'autre peut accepter null.
+ */
+export function eqColumn<T>(left: Column<T>, right: Column<NoInfer<NonNullable<T>> | null>): Condition {
+    return { kind: "columnsEqual", left, right };
 }
 
 /** `colonne LIKE motif`, sensible à la casse. Dans le motif, `%` et `_` sont des jokers. */
@@ -120,6 +130,8 @@ export function conditionToSql(condition: Condition): SqlFragment {
                 sqlText(` ${SQL_OPERATORS[condition.operator]} `),
                 sqlValue(condition.value),
             );
+        case "columnsEqual":
+            return concat(columnSql(condition.left), sqlText(" = "), columnSql(condition.right));
         case "isNull":
             return concat(columnSql(condition.column), sqlText(" IS NULL"));
         case "isNotNull":

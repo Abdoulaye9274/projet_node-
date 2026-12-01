@@ -35,6 +35,11 @@ export function timestamp(): ColumnType<Date> {
 
 /** Accepte aussi `null` : `nullable(text())` pour une colonne texte sans `NOT NULL`. */
 export function nullable<T>(type: ColumnType<T>): ColumnType<T | null> {
+    // Un type qui accepte déjà null est renvoyé tel quel (pas de « ou null ou null » dans les messages).
+    if (type.check(null)) {
+        return type;
+    }
+
     return {
         description: `${type.description} ou null`,
         check: (value): value is T | null => value === null || type.check(value),
@@ -52,6 +57,7 @@ export type ValueOf<C> = C extends ColumnType<infer T> ? T : never;
  * une colonne qui n'a pas été déclarée ne peut donc pas apparaître dans une requête.
  */
 export type Column<T> = {
+    readonly kind: "column";
     readonly table: string;
     readonly name: string;
     readonly type: ColumnType<T>;
@@ -80,7 +86,7 @@ export function defineTable<C extends ColumnTypes>(name: string, columnTypes: C)
     const columns = Object.fromEntries(
         entries.map(([columnName, type]) => {
             assertIdentifier(columnName);
-            const column: Column<unknown> = { table: name, name: columnName, type };
+            const column: Column<unknown> = { kind: "column", table: name, name: columnName, type };
             return [columnName, column];
         }),
     );
@@ -88,6 +94,14 @@ export function defineTable<C extends ColumnTypes>(name: string, columnTypes: C)
     // Seule conversion forcée du module : TypeScript ne sait pas relier le résultat d'`Object.fromEntries`
     // aux clés de `columnTypes`, alors que chaque clé déclarée vient d'y recevoir sa colonne.
     return { name, columns: columns as Table<C>["columns"] };
+}
+
+/**
+ * La même colonne, qui peut en plus valoir null. Sert à sélectionner une colonne d'une table jointe par `leftJoin` :
+ * quand aucune ligne ne correspond, PostgreSQL renvoie null pour toutes ses colonnes.
+ */
+export function orNull<T>(column: Column<T>): Column<T | null> {
+    return { ...column, type: nullable(column.type) };
 }
 
 /** Le nom qualifié d'une colonne dans le SQL : `"journeys"."title"`. */

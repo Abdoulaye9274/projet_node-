@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { eq } from "../src/orm/conditions.ts";
 import type { QueryExecutor } from "../src/orm/database.ts";
-import { fetchAll, fetchFirst } from "../src/orm/fetch.ts";
+import { fetchAll, fetchFirst, fetchTotal } from "../src/orm/fetch.ts";
 import { from } from "../src/orm/query-builder.ts";
 import { QueryResultError } from "../src/orm/query-errors.ts";
 import { defineTable, integer, text } from "../src/orm/schema.ts";
@@ -49,5 +49,25 @@ describe("fetchFirst", () => {
         const { executor } = fakeExecutor([]);
 
         expect(await fetchFirst(executor, from(journeys))).toBeUndefined();
+    });
+});
+
+describe("fetchTotal", () => {
+    it("envoie la requête de comptage, sans la pagination, et renvoie le total", async () => {
+        const { executor, execute } = fakeExecutor([{ total: 42 }]);
+
+        const total = await fetchTotal(executor, from(journeys).limit(10).offset(20));
+
+        expect(execute).toHaveBeenCalledWith({
+            text: 'SELECT CAST(COUNT(*) AS integer) AS "total" FROM (SELECT "journeys"."id" AS "id", "journeys"."title" AS "title" FROM "journeys") AS "counted"',
+            values: [],
+        });
+        expect(total).toBe(42);
+    });
+
+    it("renvoie 0 si la base ne renvoie aucune ligne", async () => {
+        const { executor } = fakeExecutor([]);
+
+        expect(await fetchTotal(executor, from(journeys))).toBe(0);
     });
 });

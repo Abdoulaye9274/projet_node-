@@ -1,8 +1,7 @@
 export const FRAMEWORK_VERSION: string = "0.1.0";
-// Ces exports sont l'API publique du package: l'application métier ne doit
-// normalement pas importer les fichiers internes avec des chemins relatifs.
+
 export { startServer, stopServer } from "./kernel.ts";
-export { routeRegistry } from "./router.ts";
+export { routeRegistry, RouteDeclaration, RouteGroup } from "./router.ts";
 export { loadConfig } from "./config.ts";
 export {
     createCompressionMiddleware,
@@ -10,7 +9,23 @@ export {
     createRateLimiter,
 } from "./middleware.ts";
 export { runMiddlewareChain } from "./middleware-chain.ts";
-export { RouteDeclaration, RouteGroup } from "./router.ts";
+
+// Base de données. compileQuery reste interne au Query Builder.
+export {
+    parseDatabaseConfig,
+    type DatabaseConfig,
+    type DatabaseEnv,
+} from "./orm/database-config.ts";
+export {
+    openDatabase,
+    closeDatabase,
+    type Database,
+    type QueryExecutor,
+    type QueryResult,
+} from "./orm/database.ts";
+export type { CompiledQuery } from "./orm/compiled-query.ts";
+export { DatabaseConfigError, DatabaseError } from "./orm/errors.ts";
+
 export type {
     Controller,
     HttpResponse,
@@ -21,6 +36,7 @@ export type {
     RouteGroupOptions,
     RouteParameters,
     RouteResult,
+    VersionedRouteGroupOptions,
 } from "./router.ts";
 export type { FrameworkConfig } from "./config.ts";
 export type {

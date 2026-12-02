@@ -14,6 +14,7 @@ import {
 } from "../src/index.ts";
 
 describe("Kernel HTTP", () => {
+    // Le kernel utilise le registre central: un test ne doit pas hériter des routes d'un autre.
     beforeEach(() => {
         routeRegistry.clear();
     });
@@ -26,6 +27,7 @@ describe("Kernel HTTP", () => {
     async function withServer(
         callback: (baseUrl: string) => Promise<void>
     ): Promise<void> {
+        // Le port 0 demande au système un port libre, évitant les conflits entre tests.
         const server = await startServer(0);
 
         try {
@@ -51,6 +53,7 @@ describe("Kernel HTTP", () => {
         }
     });
     it("utilise SERVER_HOST sans casser la signature précédente", async () => {
+        // Le test modifie l'environnement temporairement puis restaure sa valeur initiale.
         const previousHost = process.env.SERVER_HOST;
         process.env.SERVER_HOST = "127.0.0.1";
         const server = await startServer(0);
@@ -397,6 +400,7 @@ describe("Kernel HTTP", () => {
     });
 
     it("renvoie 413 lorsque la taille du corps dépasse la configuration", async () => {
+        // La variable est réglée avant le démarrage, car la configuration est lue à ce moment.
         const previousLimit = process.env.HTTP_MAX_BODY_SIZE_BYTES;
         process.env.HTTP_MAX_BODY_SIZE_BYTES = "10";
         routeRegistry.register({
@@ -430,6 +434,130 @@ describe("Kernel HTTP", () => {
         }
     });
 
+    it("accepte un corps dont la taille est exactement la limite", async () => {
+        const previousLimit = process.env.HTTP_MAX_BODY_SIZE_BYTES;
+        process.env.HTTP_MAX_BODY_SIZE_BYTES = "10";
+        routeRegistry.register({
+            method: "POST",
+            path: "/exact-body-limit",
+            handler: (context) => ({
+                body: {
+                    size: Buffer.isBuffer(context.body)
+                        ? context.body.length
+                        : -1,
+                },
+            }),
+        });
+
+        try {
+            await withServer(async (baseUrl) => {
+                const response = await fetch(
+                    `${baseUrl}/exact-body-limit`,
+                    {
+                        method: "POST",
+                        headers: { "Content-Type": "text/plain" },
+                        body: "1234567890",
+                    }
+                );
+
+                expect(response.status).toBe(200);
+                expect(await response.json()).toEqual({ size: 10 });
+            });
+        } finally {
+            if (previousLimit === undefined) {
+                delete process.env.HTTP_MAX_BODY_SIZE_BYTES;
+            } else {
+                process.env.HTTP_MAX_BODY_SIZE_BYTES = previousLimit;
+            }
+        }
+    });
+
+    it("arrête de bufferiser un corps chunked dès que la limite est dépassée", async () => {
+        // Sans Content-Length, le dépassement ne peut être détecté qu'en lisant les morceaux reçus.
+        const previousLimit = process.env.HTTP_MAX_BODY_SIZE_BYTES;
+        process.env.HTTP_MAX_BODY_SIZE_BYTES = "10";
+        const handler = vi.fn(() => ({ body: { shouldNotRun: true } }));
+        routeRegistry.register({
+            method: "POST",
+            path: "/chunked-body-limit",
+            handler,
+        });
+
+        try {
+            await withServer(async (baseUrl) => {
+                const response = await new Promise<{
+                    statusCode: number | undefined;
+                    body: string;
+                }>((resolve, reject) => {
+                    const outgoing = httpRequest(
+                        `${baseUrl}/chunked-body-limit`,
+                        {
+                            method: "POST",
+                            headers: { "Content-Type": "text/plain" },
+                        },
+                        (incoming) => {
+                            const chunks: Buffer[] = [];
+                            incoming.on("data", (chunk: Buffer | string) => {
+                                chunks.push(
+                                    Buffer.isBuffer(chunk)
+                                        ? chunk
+                                        : Buffer.from(chunk)
+                                );
+                            });
+                            incoming.on("end", () => {
+                                resolve({
+                                    statusCode: incoming.statusCode,
+                                    body: Buffer.concat(chunks).toString("utf8"),
+                                });
+                            });
+                        }
+                    );
+
+                    outgoing.on("error", reject);
+                    outgoing.write("123456");
+                    outgoing.end("789012");
+                });
+
+                expect(response.statusCode).toBe(413);
+                expect(JSON.parse(response.body)).toEqual({
+                    error: "Payload Too Large",
+                });
+            });
+
+            expect(handler).not.toHaveBeenCalled();
+        } finally {
+            if (previousLimit === undefined) {
+                delete process.env.HTTP_MAX_BODY_SIZE_BYTES;
+            } else {
+                process.env.HTTP_MAX_BODY_SIZE_BYTES = previousLimit;
+            }
+        }
+    });
+
+    it("expose la version par défaut du contexte et celle déclarée sur la route", async () => {
+        routeRegistry.register({
+            method: "GET",
+            path: "/unversioned",
+            handler: (context) => ({ body: { version: context.apiVersion } }),
+        });
+        routeRegistry.versionedGroup(
+            { prefix: "/api", version: "v2" },
+            (v2) => {
+                v2.get("/health", (context) => ({
+                    body: { version: context.apiVersion },
+                })).register();
+            }
+        );
+
+        await withServer(async (baseUrl) => {
+            const defaultResponse = await fetch(`${baseUrl}/unversioned`);
+            const v2Response = await fetch(`${baseUrl}/api/v2/health`);
+
+            expect(await defaultResponse.json()).toEqual({ version: "v1" });
+            expect(await v2Response.json()).toEqual({ version: "v2" });
+        });
+    });
+
     it("masque les détails d'une erreur de contrôleur asynchrone", async () => {
         const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
 
@@ -455,6 +583,7 @@ describe("Kernel HTTP", () => {
     });
 
     it("exécute les middlewares globaux, imbriqués et de route autour du contrôleur", async () => {
+        // L'ordre observé avant puis après next() montre la forme « oignon » de la chaîne.
         const order: string[] = [];
         const logs: unknown[] = [];
         const wrap = (name: string): Middleware => async (_context, next) => {

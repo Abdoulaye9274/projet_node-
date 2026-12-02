@@ -1,4 +1,5 @@
 import type { IncomingHttpHeaders } from "node:http";
+import { loadConfig } from "./config.ts";
 
 export type HttpResponse = {
     // Le kernel lit ces trois champs et ne demande jamais au contrôleur
@@ -20,6 +21,7 @@ export type RequestContext = {
     body: unknown;
     ip?: string;
     routeName?: string;
+    apiVersion?: string;
 };
 
 export type Controller = (
@@ -47,6 +49,7 @@ export type Route = {
     // optionnels pour conserver la compatibilité avec les routes simples.
     name?: string;
     middleware?: Middleware[];
+    apiVersion?: string;
 }
 export type RouteResult = {
     status: number;
@@ -289,6 +292,31 @@ export class RouteRegistry {
         return this;
     }
 
+    versionedGroup(
+        options: VersionedRouteGroupOptions,
+        callback: (group: RouteGroup) => void
+    ): this {
+        const apiVersion =
+            options.version ?? loadConfig().api.defaultVersion;
+
+        if (!/^v[1-9]\d*$/.test(apiVersion)) {
+            throw new Error(
+                `Version API invalide "${apiVersion}" : le format attendu est v1, v2, etc.`
+            );
+        }
+
+        const group = new RouteGroup(
+            this,
+            joinPaths(options.prefix ?? "/", apiVersion),
+            options.namePrefix ?? "",
+            options.middleware ?? [],
+            apiVersion
+        );
+
+        callback(group);
+        return this;
+    }
+
     use(middleware: Middleware): this {
         // L'ordre d'ajout représente l'ordre d'entrée dans la chaîne.
         this.globalMiddlewares.push(middleware);
@@ -441,6 +469,10 @@ export type RouteGroupOptions = {
     middleware?: Middleware[];
 };
 
+export type VersionedRouteGroupOptions = RouteGroupOptions & {
+    version?: string;
+};
+
 export class RouteDeclaration {
     private registered = false;
 
@@ -448,7 +480,7 @@ export class RouteDeclaration {
         private readonly registry: RouteRegistry,
         private readonly routeDefinition: Route,
         private readonly namePrefix = ""
-    ) {}
+    ) { }
 
     name(name: string): this {
         if (name.trim().length === 0) {
@@ -490,8 +522,9 @@ export class RouteGroup {
         private readonly registry: RouteRegistry,
         private readonly prefix: string,
         private readonly namePrefix: string,
-        private readonly middlewares: Middleware[]
-    ) {}
+        private readonly middlewares: Middleware[],
+        private readonly apiVersion?: string
+    ) { }
 
     route(
         method: string,
@@ -507,6 +540,9 @@ export class RouteGroup {
                 path: joinPaths(this.prefix, path),
                 handler,
                 middleware: [...this.middlewares],
+                ...(this.apiVersion === undefined
+                    ? {}
+                    : { apiVersion: this.apiVersion }),
             },
             this.namePrefix
         );
@@ -542,7 +578,8 @@ export class RouteGroup {
             this.registry,
             joinPaths(this.prefix, options.prefix ?? "/"),
             `${this.namePrefix}${options.namePrefix ?? ""}`,
-            [...this.middlewares, ...(options.middleware ?? [])]
+            [...this.middlewares, ...(options.middleware ?? [])],
+            this.apiVersion
         );
 
         callback(nestedGroup);

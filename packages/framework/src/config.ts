@@ -198,6 +198,8 @@ function readSecurityHeaders(
     const headers: Record<string, string> = {};
 
     for (const [name, value] of Object.entries(parsed)) {
+        // Un nom d'en-tête HTTP doit être un "token": seuls les caractères
+        // autorisés par HTTP passent; espaces et retours à la ligne sont refusés.
         if (
             !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) ||
             typeof value !== "string" ||

@@ -26,6 +26,7 @@ const context: RequestContext = {
     routeName: "journeys.index",
 };
 
+// Les timers du rate limiter sont simulés dans certains tests; on restaure l'horloge réelle ensuite.
 afterEach(() => {
     vi.useRealTimers();
 });
@@ -63,6 +64,7 @@ describe("Chaîne middleware", () => {
     });
 
     it("permet d'interrompre la chaîne sans appeler le contrôleur", async () => {
+        // Un middleware peut répondre directement, par exemple pour refuser une requête.
         const controller = vi.fn(() => ({ body: "controller" }));
         const stop: Middleware = () => ({
             status: 401,
@@ -159,6 +161,7 @@ describe("Chaîne middleware", () => {
 
 describe("Rate limiter", () => {
     it("limite par IP, renvoie Retry-After et libère l'entrée à expiration", async () => {
+        // L'horloge simulée rend l'expiration reproductible sans attendre une vraie seconde.
         vi.useFakeTimers();
         const limiter = createRateLimiter({
             maxRequests: 1,
@@ -231,6 +234,7 @@ describe("Rate limiter", () => {
 
 describe("Logger", () => {
     it("journalise la durée, la requête, le statut et le nom de route", async () => {
+        // On injecte un logger espion pour vérifier les données sans écrire dans la console.
         const log = vi.fn();
         const middleware = createLoggerMiddleware(log);
 
@@ -268,6 +272,7 @@ describe("Logger", () => {
 
 describe("Compression", () => {
     it("respecte q=0 et un joker Accept-Encoding", async () => {
+        // q=0 refuse explicitement un format; "*" accepte les formats non listés.
         const middleware = createCompressionMiddleware({
             minimumSizeBytes: 1,
         });
@@ -291,6 +296,7 @@ describe("Compression", () => {
     });
 
     it("conserve et complète un en-tête Vary existant", async () => {
+        // Les caches doivent varier selon l'encodage tout en gardant les dimensions existantes.
         const middleware = createCompressionMiddleware({
             minimumSizeBytes: 1,
         });
@@ -312,6 +318,7 @@ describe("Compression", () => {
         ["gzip;q=1, br;q=0.2", "gzip"],
         ["gzip;q=0.3, br;q=0.9", "br"],
         ["deflate;q=1, gzip;q=0", "deflate"],
+    // On décompresse le résultat pour vérifier aussi que les octets sont valides.
     ])("choisit l'encodage selon Accept-Encoding: %s", async (accept, encoding) => {
         const middleware = createCompressionMiddleware({
             minimumSizeBytes: 1,

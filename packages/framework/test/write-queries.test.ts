@@ -131,13 +131,20 @@ describe("Types des valeurs à écrire", () => {
         }>();
     });
 
-    it("refuse à la compilation une colonne obligatoire absente", () => {
-        // Jamais appelée : seul le contrôle de types compte. C'est la base qui refuserait la ligne à l'exécution.
-        const missingDisplayName = () =>
-            // @ts-expect-error display_name est obligatoire
-            insertInto(users, { email: "ada@example.com" });
+    it("refuse à la compilation une colonne obligatoire absente, ou une valeur du mauvais type", () => {
+        type NewUser = InsertValues<typeof userColumns>;
 
-        expect(missingDisplayName).toBeTypeOf("function");
+        expectTypeOf<{ email: string; display_name: string }>().toExtend<NewUser>();
+        expectTypeOf<{ email: string }>().not.toExtend<NewUser>();
+        expectTypeOf<{ email: number; display_name: string }>().not.toExtend<NewUser>();
+        expectTypeOf<{ email: string; display_name: string; id: null }>().not.toExtend<NewUser>();
+    });
+
+    it("n'accepte null que dans une colonne nullable", () => {
+        type UserChanges = UpdateValues<typeof userColumns>;
+
+        expectTypeOf<{ avatar_path: null }>().toExtend<UserChanges>();
+        expectTypeOf<{ display_name: null }>().not.toExtend<UserChanges>();
     });
 });
 
@@ -251,15 +258,8 @@ describe("deleteFrom", () => {
 });
 
 describe("Vérification des colonnes et des valeurs", () => {
-    it("refuse une colonne non déclarée, à la compilation comme à l'exécution", () => {
-        expect(() =>
-            // @ts-expect-error role n'est pas une colonne déclarée de users
-            insertInto(users, { email: "ada@example.com", display_name: "Ada", role: "admin" }),
-        ).toThrow(new QueryBuilderError("La table « users » n'a pas de colonne « role »."));
-    });
-
-    it("refuse à l'exécution une colonne en trop que TypeScript laisse passer", () => {
-        // TypeScript ne signale les propriétés en trop que sur un objet écrit directement dans l'appel.
+    it("refuse une colonne non déclarée, même quand TypeScript la laisse passer", () => {
+        // TypeScript ne signale une propriété en trop que sur un objet écrit directement dans l'appel.
         // Un objet construit ailleurs, comme un corps de requête, passe la compilation : la vérification à l'exécution l'arrête.
         const body = { email: "ada@example.com", display_name: "Ada", role: "admin" };
 
@@ -267,21 +267,20 @@ describe("Vérification des colonnes et des valeurs", () => {
     });
 
     it("refuse un nom hérité de tous les objets JavaScript, qui n'est pas une colonne", () => {
-        // @ts-expect-error refusé aussi à la compilation
-        expect(() => update(users, { toString: "Ada" })).toThrow(
+        const values = { email: "ada@example.com", toString: () => "Ada" };
+
+        expect(() => update(users, values)).toThrow(
             new QueryBuilderError("La table « users » n'a pas de colonne « toString »."),
         );
     });
 
-    it("refuse une valeur du mauvais type, sans recopier la valeur dans le message", () => {
-        // @ts-expect-error email doit être un texte
-        expect(() => insertInto(users, { email: 42, display_name: "Ada" })).toThrow(
-            new QueryBuilderError("La colonne « email » doit recevoir un texte."),
-        );
-        // @ts-expect-error title n'accepte pas null
-        expect(() => update(journeys, { title: null })).toThrow(
-            new QueryBuilderError("La colonne « title » doit recevoir un texte."),
-        );
+    it("refuse une valeur que TypeScript accepte mais que la colonne rejette, sans la recopier dans le message", () => {
+        // Pour TypeScript, NaN et 4.5 sont des `number` ; la colonne `integer()` n'accepte que des entiers.
+        // NaN arrive vite, par exemple avec `Number("abc")` sur un paramètre d'URL.
+        const error = new QueryBuilderError("La colonne « author_id » doit recevoir un entier.");
+
+        expect(() => insertInto(journeys, { author_id: Number.NaN, title: "Islande" })).toThrow(error);
+        expect(() => update(journeys, { author_id: 4.5 })).toThrow(error);
     });
 
     it("refuse un returning sans colonne", () => {

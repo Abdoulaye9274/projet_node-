@@ -1,0 +1,363 @@
+export type FrameworkConfig = {
+    // Cette structure représente la configuration finale du framework.
+    // Le reste du code reçoit des valeurs déjà typées et validées.
+    server: {
+        host: string;
+        port: number;
+    };
+    database: {
+        connectionString?: string;
+    };
+    jwt: {
+        secret?: string;
+        expiresIn: string;
+    };
+    passwordHash: {
+        saltRounds: number;
+    };
+    cors: {
+        enabled: boolean;
+        allowedOrigins: string[];
+    };
+    uploads: {
+        directory: string;
+        maxSizeBytes: number;
+        allowedTypes: string[];
+    };
+    securityHeaders: Record<string, string>;
+    rateLimit: {
+        maxRequests: number;
+        windowMs: number;
+    };
+    compression: {
+        enabled: boolean;
+        minimumSizeBytes: number;
+    };
+    http: {
+        maxBodyBytes?: number;
+    };
+    api: {
+        defaultVersion: string;
+    };
+};
+
+const DEFAULT_SECURITY_HEADERS: Record<string, string> = {
+    // Valeurs sûres utilisées uniquement quand SECURITY_HEADERS n'est pas fourni.
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+};
+
+function readString(
+    env: NodeJS.ProcessEnv,
+    name: string,
+    defaultValue?: string
+): string | undefined {
+    // Chaque variable est transformée en une valeur simple:
+    // une chaîne nettoyée, une valeur par défaut, ou une erreur explicite.
+    const value = env[name];
+
+    if (value === undefined) {
+        return defaultValue;
+    }
+
+    const normalized = value.trim();
+
+    if (normalized.length === 0) {
+        throw new Error(`${name} ne peut pas être vide`);
+    }
+
+    return normalized;
+}
+
+function readInteger(
+    env: NodeJS.ProcessEnv,
+    name: string,
+    defaultValue: number,
+    minimum: number,
+    maximum = Number.MAX_SAFE_INTEGER
+): number {
+    // Les entiers sont lus sous forme de texte dans process.env,
+    // puis vérifiés avant d'être convertis en nombre JavaScript.
+    const rawValue = env[name];
+
+    if (rawValue === undefined) {
+        return defaultValue;
+    }
+
+    const value = rawValue.trim();
+
+    if (!/^\d+$/.test(value)) {
+        throw new Error(`${name} doit être un entier dans la plage autorisée`);
+    }
+
+    const parsed = Number(value);
+
+    if (
+        !Number.isSafeInteger(parsed) ||
+        parsed < minimum ||
+        parsed > maximum
+    ) {
+        throw new Error(
+            `${name} doit être compris entre ${minimum} et ${maximum}`
+        );
+    }
+
+    return parsed;
+}
+
+function readBoolean(
+    env: NodeJS.ProcessEnv,
+    name: string,
+    defaultValue: boolean
+): boolean {
+    // Le framework n'accepte volontairement que true ou false,
+    // avec une erreur claire pour toute autre valeur.
+    const value = env[name];
+
+    if (value === undefined) {
+        return defaultValue;
+    }
+
+    if (value.toLowerCase() === "true") {
+        return true;
+    }
+
+    if (value.toLowerCase() === "false") {
+        return false;
+    }
+
+    throw new Error(`${name} doit valoir "true" ou "false"`);
+}
+
+function readOrigins(env: NodeJS.ProcessEnv): string[] {
+    // CORS_ORIGINS accepte une liste séparée par des virgules.
+    // Chaque origine doit être une URL HTTP ou HTTPS complète.
+    const rawValue = env.CORS_ORIGINS;
+
+    if (rawValue === undefined || rawValue.trim().length === 0) {
+        return [];
+    }
+
+    return rawValue
+        .split(",")
+        .map((origin) => origin.trim())
+        .filter((origin) => origin.length > 0)
+        .map((origin) => {
+            if (origin === "*") {
+                return origin;
+            }
+
+            try {
+                const parsed = new URL(origin);
+
+                if (
+                    (parsed.protocol !== "http:" &&
+                        parsed.protocol !== "https:") ||
+                    parsed.origin !== origin
+                ) {
+                    throw new Error();
+                }
+            } catch {
+                throw new Error(
+                    `CORS_ORIGINS contient une origine invalide : ${origin}`
+                );
+            }
+
+            return origin;
+        });
+}
+
+function readSecurityHeaders(
+    env: NodeJS.ProcessEnv
+): Record<string, string> {
+    // SECURITY_HEADERS permet de fournir un objet JSON contenant
+    // les noms et valeurs des en-têtes HTTP personnalisés.
+    const rawValue = env.SECURITY_HEADERS;
+
+    if (rawValue === undefined) {
+        return { ...DEFAULT_SECURITY_HEADERS };
+    }
+
+    let parsed: unknown;
+
+    try {
+        parsed = JSON.parse(rawValue);
+    } catch {
+        throw new Error("SECURITY_HEADERS doit contenir un objet JSON valide");
+    }
+
+    if (
+        parsed === null ||
+        typeof parsed !== "object" ||
+        Array.isArray(parsed)
+    ) {
+        throw new Error("SECURITY_HEADERS doit être un objet de chaînes");
+    }
+
+    const headers: Record<string, string> = {};
+
+    for (const [name, value] of Object.entries(parsed)) {
+        // Un nom d'en-tête HTTP doit être un "token": seuls les caractères
+        // autorisés par HTTP passent; espaces et retours à la ligne sont refusés.
+        if (
+            !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) ||
+            typeof value !== "string" ||
+            /[\r\n]/.test(value)
+        ) {
+            throw new Error(
+                `SECURITY_HEADERS contient un en-tête invalide : ${name}`
+            );
+        }
+
+        headers[name] = value;
+    }
+
+    return headers;
+}
+
+function readDatabaseUrl(env: NodeJS.ProcessEnv): string | undefined {
+    // PostgreSQL n'est pas connecté ici: cette fonction vérifie
+    // seulement que DATABASE_URL possède le format attendu.
+    const value = readString(env, "DATABASE_URL");
+
+    if (value === undefined) {
+        return undefined;
+    }
+
+    try {
+        const parsed = new URL(value);
+
+        if (
+            parsed.protocol !== "postgres:" &&
+            parsed.protocol !== "postgresql:"
+        ) {
+            throw new Error();
+        }
+    } catch {
+        throw new Error("DATABASE_URL doit être une URL PostgreSQL valide");
+    }
+
+    return value;
+}
+
+export function loadConfig(
+    env: NodeJS.ProcessEnv = process.env
+): FrameworkConfig {
+    // Toutes les lectures de process.env passent par ce fichier.
+    // Chaque champ est converti puis vérifié avant d'être exposé au reste du projet.
+    const corsEnabled = readBoolean(env, "CORS_ENABLED", false);
+    const allowedOrigins = readOrigins(env);
+
+    if (corsEnabled && allowedOrigins.length === 0) {
+        throw new Error(
+            "CORS_ORIGINS doit contenir au moins une origine lorsque CORS_ENABLED=true"
+        );
+    }
+
+    const jwtSecret = readString(env, "JWT_SECRET");
+    const jwtExpiresIn = readString(env, "JWT_EXPIRES_IN", "1h");
+
+    if (jwtExpiresIn === undefined || !/^[1-9]\d*(s|m|h|d)$/.test(jwtExpiresIn)) {
+        throw new Error("JWT_EXPIRES_IN doit être une durée comme 15m ou 1h");
+    }
+
+    const uploadTypesValue = readString(
+        env,
+        "UPLOAD_ALLOWED_TYPES",
+        "image/jpeg,image/png"
+    );
+    const allowedUploadTypes =
+        uploadTypesValue?.split(",").map((type) => type.trim()) ?? [];
+
+    if (
+        allowedUploadTypes.length === 0 ||
+        allowedUploadTypes.some(
+            (type) => !/^[A-Za-z0-9.+-]+\/[A-Za-z0-9.+-]+$/.test(type)
+        )
+    ) {
+        throw new Error(
+            "UPLOAD_ALLOWED_TYPES doit contenir des types MIME valides"
+        );
+    }
+
+    const defaultVersion = readString(env, "API_DEFAULT_VERSION", "v1");
+    const databaseUrl = readDatabaseUrl(env);
+    const maxHttpBodyBytesValue = env.HTTP_MAX_BODY_SIZE_BYTES;
+    // Une limite HTTP absente signifie que aucune limite supplémentaire
+    // n'est appliquée par cette configuration.
+    const maxHttpBodyBytes =
+        maxHttpBodyBytesValue === undefined
+            ? undefined
+            : readInteger(
+                env,
+                "HTTP_MAX_BODY_SIZE_BYTES",
+                1,
+                1
+            );
+
+    if (defaultVersion === undefined || !/^v[1-9]\d*$/.test(defaultVersion)) {
+        throw new Error("API_DEFAULT_VERSION doit être au format v1, v2, etc.");
+    }
+
+    return {
+        server: {
+            host: readString(env, "SERVER_HOST", "127.0.0.1") ?? "127.0.0.1",
+            port: readInteger(env, "SERVER_PORT", 3000, 0, 65535),
+        },
+        database: {
+            ...(databaseUrl === undefined
+                ? {}
+                : { connectionString: databaseUrl }),
+        },
+        jwt: {
+            ...(jwtSecret === undefined ? {} : { secret: jwtSecret }),
+            expiresIn: jwtExpiresIn,
+        },
+        passwordHash: {
+            saltRounds: readInteger(env, "BCRYPT_SALT_ROUNDS", 10, 4, 31),
+        },
+        cors: {
+            enabled: corsEnabled,
+            allowedOrigins,
+        },
+        uploads: {
+            directory:
+                readString(env, "UPLOAD_DIRECTORY", "uploads") ?? "uploads",
+            maxSizeBytes: readInteger(
+                env,
+                "UPLOAD_MAX_SIZE_BYTES",
+                10 * 1024 * 1024,
+                1
+            ),
+            allowedTypes: allowedUploadTypes,
+        },
+        securityHeaders: readSecurityHeaders(env),
+        rateLimit: {
+            maxRequests: readInteger(env, "RATE_LIMIT_MAX_REQUESTS", 100, 1),
+            windowMs: readInteger(
+                env,
+                "RATE_LIMIT_WINDOW_MS",
+                60_000,
+                1,
+                2_147_483_647
+            ),
+        },
+        compression: {
+            enabled: readBoolean(env, "COMPRESSION_ENABLED", true),
+            minimumSizeBytes: readInteger(
+                env,
+                "COMPRESSION_MIN_SIZE_BYTES",
+                1024,
+                0
+            ),
+        },
+        http:
+            maxHttpBodyBytes === undefined
+                ? {}
+                : { maxBodyBytes: maxHttpBodyBytes },
+        api: {
+            defaultVersion,
+        },
+    };
+}

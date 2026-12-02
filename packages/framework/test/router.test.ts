@@ -1,31 +1,55 @@
 import { describe, it, expect } from "vitest";
-import { findRoute, type Route, resolveRoute, matchPath, extractParams } from "../src/router.ts";
+import {
+    findRoute,
+    type RequestContext,
+    type Route,
+    resolveRoute,
+    matchPath,
+    extractParams,
+} from "../src/router.ts";
 
+function makeHandler(body: string): Route["handler"] {
+    return () => ({ body });
+}
+
+const testContext: RequestContext = {
+    method: "GET",
+    url: "/",
+    path: "/",
+    params: {},
+    query: {},
+    headers: {},
+    body: undefined,
+};
+
+// Ces tests vérifient les fonctions de compatibilité qui acceptent un tableau de routes.
 describe("Routeur HTTP", () => {
-    it("retrouve une route avec sa méthode et son chemin", () => {
+    it("retrouve une route avec sa méthode et son chemin", async () => {
         const routes: Route[] = [
             {
                 method: "GET",
                 path: "/journeys",
-                handler: () => "Liste des carnets",
+                handler: makeHandler("Liste des carnets"),
             },
             {
                 method: "POST",
                 path: "/journeys",
-                handler: () => "Création d'un carnet",
+                handler: makeHandler("Création d'un carnet"),
             },
         ];
 
         const result = findRoute(routes, "POST", "/journeys");
 
-        expect(result?.handler()).toBe("Création d'un carnet");
+        expect(await result?.handler(testContext)).toEqual({
+            body: "Création d'un carnet",
+        });
     });
     it("retourne undefined lorsqu'aucune route ne correspond", () => {
         const routes: Route[] = [
             {
                 method: "GET",
                 path: "/journeys",
-                handler: () => "Liste des carnets",
+                handler: makeHandler("Liste des carnets"),
             },
         ];
 
@@ -35,8 +59,8 @@ describe("Routeur HTTP", () => {
     });
     it("retourne 405 lorsque le chemin existe mais pas la méthode", () => {
         const routes: Route[] = [
-            { method: "GET", path: "/journeys", handler: () => "Carnets" },
-            { method: "POST", path: "/users", handler: () => "Utilisateur" },
+            { method: "GET", path: "/journeys", handler: makeHandler("Carnets") },
+            { method: "POST", path: "/users", handler: makeHandler("Utilisateur") },
         ];
 
         const result = resolveRoute(routes, "POST", "/journeys");
@@ -45,9 +69,9 @@ describe("Routeur HTTP", () => {
     });
     it("retourne les méthodes autorisées lorsqu'une méthode est refusée", () => {
         const routes: Route[] = [
-            { method: "GET", path: "/journeys", handler: () => "Liste" },
-            { method: "POST", path: "/journeys", handler: () => "Création" },
-            { method: "DELETE", path: "/users", handler: () => "Suppression" },
+            { method: "GET", path: "/journeys", handler: makeHandler("Liste") },
+            { method: "POST", path: "/journeys", handler: makeHandler("Création") },
+            { method: "DELETE", path: "/users", handler: makeHandler("Suppression") },
         ];
 
         const result = resolveRoute(routes, "DELETE", "/journeys");
@@ -57,7 +81,7 @@ describe("Routeur HTTP", () => {
     });
     it("retourne 200 lorsqu'une route correspond", () => {
         const routes: Route[] = [
-            { method: "GET", path: "/journeys", handler: () => "Liste" },
+            { method: "GET", path: "/journeys", handler: makeHandler("Liste") },
         ];
 
         const result = resolveRoute(routes, "GET", "/journeys");
@@ -68,7 +92,7 @@ describe("Routeur HTTP", () => {
 
     it("retourne 404 lorsqu'un chemin n'existe pas", () => {
         const routes: Route[] = [
-            { method: "GET", path: "/journeys", handler: () => "Liste" },
+            { method: "GET", path: "/journeys", handler: makeHandler("Liste") },
         ];
 
         const result = resolveRoute(routes, "GET", "/inconnue");
@@ -77,9 +101,9 @@ describe("Routeur HTTP", () => {
     });
     it("ne répète pas les méthodes autorisées", () => {
         const routes: Route[] = [
-            { method: "GET", path: "/journeys", handler: () => "Liste 1" },
-            { method: "GET", path: "/journeys", handler: () => "Liste 2" },
-            { method: "POST", path: "/journeys", handler: () => "Création" },
+            { method: "GET", path: "/journeys", handler: makeHandler("Liste 1") },
+            { method: "GET", path: "/journeys", handler: makeHandler("Liste 2") },
+            { method: "POST", path: "/journeys", handler: makeHandler("Création") },
         ];
 
         const result = resolveRoute(routes, "DELETE", "/journeys");
@@ -87,6 +111,8 @@ describe("Routeur HTTP", () => {
         expect(result.allowedMethods).toEqual(["GET", "POST"]);
     });
 });
+
+// Les cas dynamiques vérifient les segments variables et les règles de priorité.
 describe("Routes dynamiques", () => {
     it("accepte un paramètre dynamique", () => {
         expect(
@@ -114,43 +140,48 @@ describe("Routes dynamiques", () => {
             )
         ).toBe(true);
     });
-    it("donne la priorité à une route statique", () => {
+    it("donne la priorité à une route statique", async () => {
+        // Même si la route variable vient d'abord, "/latest" doit rester statique.
         const routes: Route[] = [
             {
                 method: "GET",
                 path: "/journeys/{id}",
-                handler: () => "Carnet dynamique",
+                handler: makeHandler("Carnet dynamique"),
             },
             {
                 method: "GET",
                 path: "/journeys/latest",
-                handler: () => "Dernier carnet",
+                handler: makeHandler("Dernier carnet"),
             },
         ];
 
         const result = findRoute(routes, "GET", "/journeys/latest");
 
-        expect(result?.handler()).toBe("Dernier carnet");
+        expect(await result?.handler(testContext)).toEqual({
+            body: "Dernier carnet",
+        });
     });
-    it("retrouve une route dynamique", () => {
+    it("retrouve une route dynamique", async () => {
         const routes: Route[] = [
             {
                 method: "GET",
                 path: "/journeys/{id}",
-                handler: () => "Détail du carnet",
+                handler: makeHandler("Détail du carnet"),
             },
         ];
 
         const result = findRoute(routes, "GET", "/journeys/12");
 
-        expect(result?.handler()).toBe("Détail du carnet");
+        expect(await result?.handler(testContext)).toEqual({
+            body: "Détail du carnet",
+        });
     });
     it("retourne 405 pour une méthode refusée sur une route dynamique", () => {
         const routes: Route[] = [
             {
                 method: "GET",
                 path: "/journeys/{id}",
-                handler: () => "Détail du carnet",
+                handler: makeHandler("Détail du carnet"),
             },
         ];
 
@@ -164,7 +195,7 @@ describe("Routes dynamiques", () => {
             {
                 method: "GET",
                 path: "/journeys/{id}",
-                handler: () => "Détail du carnet",
+                handler: makeHandler("Détail du carnet"),
             },
         ];
 
@@ -188,7 +219,7 @@ describe("Routes dynamiques", () => {
             {
                 method: "GET",
                 path: "/journeys/{id}",
-                handler: () => "Détail du carnet",
+                handler: makeHandler("Détail du carnet"),
             },
         ];
 
@@ -209,7 +240,7 @@ describe("Routes dynamiques", () => {
             {
                 method: "GET",
                 path: "/files/{nom}.json",
-                handler: () => "Fichier JSON",
+                handler: makeHandler("Fichier JSON"),
             },
         ];
 
@@ -225,6 +256,7 @@ describe("Routes dynamiques", () => {
         });
     });
     it("reconnaît une capture de plusieurs segments", () => {
+        // Le suffixe "..." capture le reste du chemin, mais pas une valeur vide.
         expect(
             matchPath(
                 "/files/{chemin...}",
@@ -245,7 +277,7 @@ describe("Routes dynamiques", () => {
             {
                 method: "GET",
                 path: "/files/{chemin...}",
-                handler: () => "Fichier",
+                handler: makeHandler("Fichier"),
             },
         ];
 

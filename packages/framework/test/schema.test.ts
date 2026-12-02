@@ -9,6 +9,7 @@ import {
     orNull,
     text,
     timestamp,
+    withDefault,
     type Column,
 } from "../src/orm/schema.ts";
 import { renderSql } from "../src/orm/sql.ts";
@@ -63,6 +64,17 @@ describe("Types de colonnes", () => {
 
         expect(nullable(once)).toBe(once);
         expect(nullable(once).description).toBe("un texte ou null");
+    });
+
+    it("withDefault garde le type d'origine et marque la colonne comme remplie par la base", () => {
+        const type = withDefault(integer());
+
+        expect(type.hasDefault).toBe(true);
+        expect(type.check(42)).toBe(true);
+        expect(type.check(null)).toBe(false);
+        expect(type.description).toBe("un entier");
+        expect(integer().hasDefault).toBeUndefined();
+        expectTypeOf(defineTable("visits", { id: type }).columns.id).toEqualTypeOf<Column<number>>();
     });
 });
 

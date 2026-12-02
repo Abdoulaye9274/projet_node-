@@ -9,6 +9,8 @@ export type ColumnType<T> = {
     /** Le type attendu, pour les messages d'erreur : « un entier », « un texte »… */
     readonly description: string;
     readonly check: (value: unknown) => value is T;
+    /** Présent quand la base remplit elle-même la colonne si une insertion ne la donne pas : voir `withDefault`. */
+    readonly hasDefault?: true;
 };
 
 // Les types ci-dessous décrivent les valeurs telles que le module pg les renvoie avec sa configuration par défaut.
@@ -44,6 +46,14 @@ export function nullable<T>(type: ColumnType<T>): ColumnType<T | null> {
         description: `${type.description} ou null`,
         check: (value): value is T | null => value === null || type.check(value),
     };
+}
+
+/**
+ * La base a une valeur par défaut pour cette colonne (`serial`, `DEFAULT now()`…) :
+ * `insertInto` permet alors de ne pas la donner. Par exemple `id: withDefault(integer())`.
+ */
+export function withDefault<T>(type: ColumnType<T>): ColumnType<T> & { readonly hasDefault: true } {
+    return { ...type, hasDefault: true };
 }
 
 /** Les colonnes d'une table telles qu'on les déclare : nom → type. */

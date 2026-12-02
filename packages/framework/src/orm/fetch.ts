@@ -1,6 +1,7 @@
 import { compileQuery } from "./compiled-query.ts";
 import type { QueryExecutor } from "./database.ts";
 import type { ReadQuery, Row, Selection, SelectQuery } from "./query-builder.ts";
+import type { WriteQuery } from "./write-queries.ts";
 
 /**
  * Exécute une requête et renvoie ses lignes, vérifiées et typées d'après le schéma.
@@ -32,4 +33,15 @@ export async function fetchTotal<S extends Selection>(executor: QueryExecutor, q
 
     // COUNT(*) renvoie toujours une ligne ; s'il n'y en a pas, il n'y a rien à compter.
     return row?.total ?? 0;
+}
+
+/**
+ * Exécute une requête d'écriture (`insertInto`, `update`, `deleteFrom`) et renvoie le nombre de lignes touchées.
+ * Avec une condition sur l'auteur, 0 veut dire que la ligne n'existe pas ou n'appartient pas à cet utilisateur.
+ */
+export async function run(executor: QueryExecutor, query: WriteQuery): Promise<number> {
+    const { text, values } = query.toSql();
+    const result = await executor.execute(compileQuery(text, values));
+
+    return result.rowCount;
 }

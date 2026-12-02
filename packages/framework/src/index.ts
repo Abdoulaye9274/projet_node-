@@ -22,6 +22,7 @@ export {
     timestamp,
     nullable,
     orNull,
+    withDefault,
     type Column,
     type ColumnType,
     type ColumnTypes,
@@ -64,5 +65,17 @@ export {
     type SelectQuery,
     type SortDirection,
 } from "./orm/query-builder.ts";
-export { fetchAll, fetchFirst, fetchTotal } from "./orm/fetch.ts";
+export {
+    insertInto,
+    update,
+    deleteFrom,
+    type ColumnSelection,
+    type DeleteQuery,
+    type InsertQuery,
+    type InsertValues,
+    type UpdateQuery,
+    type UpdateValues,
+    type WriteQuery,
+} from "./orm/write-queries.ts";
+export { fetchAll, fetchFirst, fetchTotal, run } from "./orm/fetch.ts";
 export { QueryBuilderError, QueryResultError } from "./orm/query-errors.ts";

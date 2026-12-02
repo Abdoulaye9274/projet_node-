@@ -160,7 +160,11 @@ function selectSql<S extends Selection>(state: SelectState<S>): SqlFragment {
     );
 }
 
-function selectionSql(selection: Selection): SqlFragment {
+// `selectionSql`, `whereSql` et `parseRow` servent aussi aux requêtes d'écriture (`write-queries.ts`).
+// Elles restent internes au framework : `index.ts` ne les exporte pas.
+
+/** Le SQL d'une sélection : `"journeys"."id" AS "id", …`. */
+export function selectionSql(selection: Selection): SqlFragment {
     const expressions = Object.entries(selection).map(([alias, expression]) =>
         concat(expressionSql(expression), sqlText(" AS "), identifier(alias)),
     );
@@ -176,7 +180,8 @@ function joinsSql(joins: readonly Join[]): SqlFragment {
     );
 }
 
-function whereSql(conditions: readonly Condition[]): SqlFragment {
+/** La clause WHERE : les conditions jointes par AND, ou rien s'il n'y en a aucune. */
+export function whereSql(conditions: readonly Condition[]): SqlFragment {
     if (conditions.length === 0) {
         return [];
     }
@@ -214,7 +219,8 @@ function checkCount(clause: "limit" | "offset", count: number): number {
     return count;
 }
 
-function parseRow<S extends Selection>(selection: S, row: unknown): Row<S> {
+/** Vérifie une ligne renvoyée par la base d'après la sélection, et la convertit en objet typé. */
+export function parseRow<S extends Selection>(selection: S, row: unknown): Row<S> {
     if (!isRecord(row)) {
         throw new QueryResultError("La base a renvoyé une ligne qui n'est pas un objet.");
     }

@@ -18,6 +18,7 @@ const testContext: RequestContext = {
     body: undefined,
 };
 
+// Petite fabrique de routes: chaque test peut se concentrer sur le chemin testé.
 function makeRoute(
     method: string,
     path: string,
@@ -31,6 +32,7 @@ function makeRoute(
 }
 
 describe("RouteRegistry", () => {
+    // Les registres locaux permettent de tester l'algorithme sans partager d'état.
     it("enregistre et retrouve une route statique", async () => {
         const registry = new RouteRegistry();
 
@@ -89,6 +91,7 @@ describe("RouteRegistry", () => {
     });
 
     describe("registre central", () => {
+        // Cette instance publique est globale au module et doit être nettoyée entre les tests.
         beforeEach(() => {
             routeRegistry.clear();
         });
@@ -168,6 +171,7 @@ describe("RouteRegistry", () => {
     });
 
     it("donne la priorité au chemin statique avant de vérifier la méthode", () => {
+        // Le chemin statique détermine Allow même si une route dynamique accepte la méthode.
         const registry = new RouteRegistry();
 
         registry.register(

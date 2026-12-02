@@ -8,6 +8,7 @@ const handler = () => ({ body: { ok: true } });
 const passthrough: Middleware = (_context, next) => next();
 
 describe("Groupes et routes nommées", () => {
+    // Le registre est partagé par l'application: chaque test repart donc d'un état vide.
     beforeEach(() => {
         routeRegistry.clear();
     });
@@ -21,6 +22,7 @@ describe("Groupes et routes nommées", () => {
         const inner: Middleware = (_context, next) => next();
         const routeMiddleware: Middleware = (_context, next) => next();
 
+        // Chaque niveau ajoute son préfixe et son middleware aux routes descendantes.
         routeRegistry.group(
             {
                 prefix: "/api",
@@ -68,6 +70,69 @@ describe("Groupes et routes nommées", () => {
         ).toBe("/journeys/a%20b%26c");
     });
 
+    it("crée des versions API distinctes et les inclut dans les URL nommées", () => {
+        // Les noms différencient les versions; les chemins peuvent garder la même forme métier.
+        routeRegistry.versionedGroup(
+            { prefix: "/api", version: "v1", namePrefix: "v1." },
+            (v1) => {
+                v1.get("/journeys/{id}", handler).name("journeys.show");
+            }
+        );
+        routeRegistry.versionedGroup(
+            { prefix: "/api", version: "v2", namePrefix: "v2." },
+            (v2) => {
+                v2.get("/journeys/{id}", handler).name("journeys.show");
+            }
+        );
+
+        expect(routeRegistry.resolve("GET", "/api/v1/journeys/12").route)
+            .toMatchObject({ apiVersion: "v1" });
+        expect(routeRegistry.resolve("GET", "/api/v2/journeys/12").route)
+            .toMatchObject({ apiVersion: "v2" });
+        expect(
+            routeRegistry.urlFor("v1.journeys.show", { id: 12 })
+        ).toBe("/api/v1/journeys/12");
+        expect(
+            routeRegistry.urlFor("v2.journeys.show", { id: 12 })
+        ).toBe("/api/v2/journeys/12");
+    });
+
+    it("utilise la version configurée par défaut si elle n'est pas précisée", () => {
+        // On restaure l'environnement après le test pour ne pas influencer les autres tests.
+        const previousVersion = process.env.API_DEFAULT_VERSION;
+        process.env.API_DEFAULT_VERSION = "v2";
+
+        try {
+            routeRegistry.versionedGroup(
+                { prefix: "/api", namePrefix: "api." },
+                (api) => {
+                    api.get("/journeys", handler).name("journeys.index");
+                }
+            );
+
+            expect(routeRegistry.resolve("GET", "/api/v2/journeys").route)
+                .toMatchObject({ apiVersion: "v2" });
+            expect(routeRegistry.urlFor("api.journeys.index")).toBe(
+                "/api/v2/journeys"
+            );
+        } finally {
+            if (previousVersion === undefined) {
+                delete process.env.API_DEFAULT_VERSION;
+            } else {
+                process.env.API_DEFAULT_VERSION = previousVersion;
+            }
+        }
+    });
+
+    it("rejette un identifiant de version invalide", () => {
+        expect(() => {
+            routeRegistry.versionedGroup(
+                { version: "latest" },
+                () => undefined
+            );
+        }).toThrow("Version API invalide");
+    });
+
     it("conserve les séparateurs d'une capture catch-all et encode chaque segment", () => {
         routeRegistry
             .get("/files/{path...}", handler)
@@ -102,6 +167,7 @@ describe("Groupes et routes nommées", () => {
     });
 
     it("vide aussi les noms et middlewares globaux", () => {
+        // clear() doit réinitialiser toutes les données du registre, pas seulement les routes.
         routeRegistry.use(passthrough);
         routeRegistry.get("/journeys", handler).name("journeys.index");
 

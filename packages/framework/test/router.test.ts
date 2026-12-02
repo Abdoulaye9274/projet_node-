@@ -22,6 +22,7 @@ const testContext: RequestContext = {
     body: undefined,
 };
 
+// Ces tests vérifient les fonctions de compatibilité qui acceptent un tableau de routes.
 describe("Routeur HTTP", () => {
     it("retrouve une route avec sa méthode et son chemin", async () => {
         const routes: Route[] = [
@@ -110,6 +111,8 @@ describe("Routeur HTTP", () => {
         expect(result.allowedMethods).toEqual(["GET", "POST"]);
     });
 });
+
+// Les cas dynamiques vérifient les segments variables et les règles de priorité.
 describe("Routes dynamiques", () => {
     it("accepte un paramètre dynamique", () => {
         expect(
@@ -138,6 +141,7 @@ describe("Routes dynamiques", () => {
         ).toBe(true);
     });
     it("donne la priorité à une route statique", async () => {
+        // Même si la route variable vient d'abord, "/latest" doit rester statique.
         const routes: Route[] = [
             {
                 method: "GET",
@@ -252,6 +256,7 @@ describe("Routes dynamiques", () => {
         });
     });
     it("reconnaît une capture de plusieurs segments", () => {
+        // Le suffixe "..." capture le reste du chemin, mais pas une valeur vide.
         expect(
             matchPath(
                 "/files/{chemin...}",

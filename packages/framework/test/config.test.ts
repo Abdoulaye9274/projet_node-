@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.ts";
 
 describe("Configuration du framework", () => {
+    // On passe un environnement contrôlé plutôt que de dépendre de la machine du développeur.
     it("charge les paramètres fournis et les valeurs non secrètes par défaut", () => {
         const config = loadConfig({
             SERVER_HOST: "0.0.0.0",
@@ -74,6 +75,7 @@ describe("Configuration du framework", () => {
         [{ HTTP_MAX_BODY_SIZE_BYTES: "0" }, "HTTP_MAX_BODY_SIZE_BYTES"],
         [{ RATE_LIMIT_WINDOW_MS: "2147483648" }, "RATE_LIMIT_WINDOW_MS"],
         [{ UPLOAD_ALLOWED_TYPES: "not-a-mime-type" }, "UPLOAD_ALLOWED_TYPES"],
+    // Chaque cas vérifie que l'erreur désigne la variable à corriger.
     ])("rejette une configuration invalide en nommant le paramètre", (env, name) => {
         expect(() => loadConfig(env)).toThrow(name);
     });

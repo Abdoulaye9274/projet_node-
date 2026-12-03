@@ -17,6 +17,8 @@ function fakeExecutor(rows: unknown[], rowCount = rows.length) {
 }
 
 describe("fetchAll", () => {
+    // Le passage du Query Builder à la couche de connexion : le texte et les valeurs partent séparément
+    // vers `pg`, qui les transmet séparément à PostgreSQL.
     it("envoie le SQL et ses valeurs liées, et renvoie des lignes typées", async () => {
         const { executor, execute } = fakeExecutor([{ id: 1, title: "Islande" }]);
 
@@ -29,6 +31,8 @@ describe("fetchAll", () => {
         expect(rows).toEqual([{ id: 1, title: "Islande" }]);
     });
 
+    // `id` arrive ici en texte, comme le ferait une colonne `bigint` : l'erreur est levée au lieu de laisser
+    // circuler une chaîne typée `number`.
     it("lève une QueryResultError si une ligne ne correspond pas au schéma", async () => {
         const { executor } = fakeExecutor([{ id: "1", title: "Islande" }]);
 
@@ -83,6 +87,8 @@ describe("run", () => {
         expect(deleted).toBe(1);
     });
 
+    // C'est ainsi que l'application sait, en une seule requête, qu'un carnet n'existe pas ou n'appartient pas
+    // à l'utilisateur (condition sur l'auteur).
     it("renvoie 0 quand aucune ligne ne correspond aux conditions", async () => {
         const { executor } = fakeExecutor([], 0);
 
@@ -104,6 +110,8 @@ describe("Écriture avec returning", () => {
         expect(created).toEqual({ id: 7 });
     });
 
+    // L'inscription avec un courriel déjà pris (§3.1) : aucune ligne = conflit. L'application n'a pas à lire
+    // les codes d'erreur de `pg`, et il n'y a pas de course entre une vérification préalable et l'insertion.
     it("ne renvoie aucune ligne quand onConflictDoNothing a écarté un doublon", async () => {
         const { executor } = fakeExecutor([]);
 

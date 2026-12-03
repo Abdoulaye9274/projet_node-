@@ -25,6 +25,8 @@ function render(expression: Expression<unknown>) {
     return renderSql(expressionSql(expression));
 }
 
+// Les CAST sont voulus : COUNT renvoie un `bigint`, SUM et AVG un `bigint` ou un `numeric`, que pg transmet en texte.
+// Convertis en SQL, ils arrivent directement sous forme de nombres JavaScript.
 describe("Agrégats : SQL produit", () => {
     it.each([
         ["countAll", countAll(), "CAST(COUNT(*) AS integer)"],

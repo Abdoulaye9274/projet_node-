@@ -20,6 +20,8 @@ describe("Types de colonnes", () => {
 
         expect(type.check(42)).toBe(true);
         expect(type.check(4.2)).toBe(false);
+        // pg renvoie un `bigint` en texte : refuser "42" révèle un schéma mal déclaré,
+        // au lieu de laisser passer une chaîne.
         expect(type.check("42")).toBe(false);
         expect(type.check(null)).toBe(false);
         expect(type.description).toBe("un entier");
@@ -66,6 +68,7 @@ describe("Types de colonnes", () => {
         expect(nullable(once).description).toBe("un texte ou null");
     });
 
+    // `hasDefault` sert au typage : c'est lui qui rend `id` ou `created_at` facultatifs dans `insertInto`.
     it("withDefault garde le type d'origine et marque la colonne comme remplie par la base", () => {
         const type = withDefault(integer());
 
@@ -90,6 +93,7 @@ describe("Déclaration d'une table", () => {
         expect(journeys.columns.summary).toMatchObject({ table: "journeys", name: "summary" });
     });
 
+    // Ce typage alimente tout le reste : le type des lignes lues, et le refus à la compilation de `eq(id, "texte")`.
     it("donne à chaque colonne le type TypeScript de sa déclaration", () => {
         expectTypeOf(journeys.columns.id).toEqualTypeOf<Column<number>>();
         expectTypeOf(journeys.columns.summary).toEqualTypeOf<Column<string | null>>();
@@ -110,6 +114,8 @@ describe("Déclaration d'une table", () => {
         expectTypeOf(optionalTitle).toEqualTypeOf<Column<string | null>>();
     });
 
+    // Les tables sont déclarées au chargement du module : un nom invalide fait échouer le démarrage,
+    // et non la première requête d'un utilisateur.
     it("refuse un nom de table invalide dès la déclaration", () => {
         expect(() => defineTable("journeys; DROP TABLE users", { id: integer() })).toThrow(QueryBuilderError);
     });

@@ -44,6 +44,7 @@ describe("insertInto", () => {
         });
     });
 
+    // Le nom affiché vient du corps de la requête : même test d'injection qu'en lecture, côté écriture.
     it("lie la valeur au lieu de la recopier, même si elle contient du SQL", () => {
         const attack = "Ada'); DROP TABLE users; --";
 
@@ -109,6 +110,8 @@ describe("insertInto", () => {
     });
 });
 
+// Tests de types sans `@ts-expect-error` : le sujet (§2.11) compte chaque directive de suppression d'erreur
+// comme un contournement. `toExtend` et `not.toExtend` vérifient la même chose, et `tsc` échoue si l'une est fausse.
 describe("Types des valeurs à écrire", () => {
     it("à l'insertion, exige les colonnes obligatoires ; les autres sont facultatives", () => {
         // `branded` compare la forme finale du type, et non la façon dont il est écrit (ici une intersection).
@@ -149,6 +152,8 @@ describe("Types des valeurs à écrire", () => {
 });
 
 describe("update", () => {
+    // La modification réservée à la propriétaire (§3.2) :
+    // la condition sur `author_id` fait partie de l'UPDATE lui-même.
     it("modifie les colonnes données, sur les lignes choisies, en numérotant les valeurs dans l'ordre", () => {
         const query = update(journeys, { title: "Islande du Nord", updated_at: now })
             .where(eq(journeys.columns.id, 4))
@@ -160,6 +165,8 @@ describe("update", () => {
         });
     });
 
+    // undefined veut dire « non renseigné », null « vider la colonne » : un corps de requête partiel
+    // (seulement le titre, par exemple) peut être passé tel quel.
     it("ne modifie pas les colonnes undefined, et peut remettre une colonne nullable à null", () => {
         const query = update(journeys, { title: "Islande", summary: null, updated_at: undefined }).where(
             eq(journeys.columns.id, 4),
@@ -171,6 +178,7 @@ describe("update", () => {
         });
     });
 
+    // §3.4 : un commentaire supprimé reste en base, et les listes l'écartent avec `isNull(deleted_at)`.
     it("sert aux suppressions logiques", () => {
         const query = update(comments, { deleted_at: now }).where(eq(comments.columns.id, 9));
 
@@ -187,6 +195,7 @@ describe("update", () => {
         expect(() => update(journeys, { title: undefined })).toThrow(error);
     });
 
+    // Garde-fou contre un oubli classique : un UPDATE sans WHERE modifierait tous les carnets.
     it("refuse de s'exécuter sans where, mais accepte where(and()) qui vise volontairement toutes les lignes", () => {
         const query = update(journeys, { title: "Islande" });
 
@@ -267,6 +276,8 @@ describe("Vérification des colonnes et des valeurs", () => {
     });
 
     it("refuse un nom hérité de tous les objets JavaScript, qui n'est pas une colonne", () => {
+        // `table.columns["toString"]` existe sur tout objet JavaScript :
+        // sans `Object.hasOwn`, ce nom passerait pour une colonne.
         const values = { email: "ada@example.com", toString: () => "Ada" };
 
         expect(() => update(users, values)).toThrow(

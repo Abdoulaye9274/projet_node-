@@ -52,6 +52,8 @@ describe("SELECT : colonnes", () => {
         );
     });
 
+    // Les clés de `select` entrent aussi dans le SQL, comme alias :
+    // elles passent par la même vérification que les noms de colonnes.
     it("refuse un nom de champ qui n'est pas un identifiant valide", () => {
         const query = from(users).select({ "id; DROP TABLE users": users.columns.id });
 
@@ -72,6 +74,7 @@ describe("SELECT : conditions", () => {
         });
     });
 
+    // Test d'injection de bout en bout : la valeur hostile n'apparaît que dans `values`, jamais dans le texte.
     it("ne recopie jamais une valeur reçue dans le SQL", () => {
         const attack = "' OR 1=1; --";
 
@@ -94,6 +97,7 @@ describe("SELECT : tri et pagination", () => {
         );
     });
 
+    // La taille de page et le décalage viennent du client (`?limit=…&offset=…`) : eux aussi sont des paramètres liés.
     it("lie la limite et le décalage, numérotés après les valeurs des conditions", () => {
         const query = from(journeys)
             .select({ id: journeys.columns.id })
@@ -111,6 +115,7 @@ describe("SELECT : tri et pagination", () => {
         expect(from(journeys).select({ id: journeys.columns.id }).limit(0).offset(0).toSql().values).toEqual([0, 0]);
     });
 
+    // NaN arrive vite, avec `Number("abc")` sur un paramètre d'URL : la requête est refusée avant d'atteindre la base.
     it.each([-1, 2.5, Number.NaN, Number.POSITIVE_INFINITY])("refuse la limite et le décalage %s", (count) => {
         const query = from(journeys);
 
@@ -120,6 +125,8 @@ describe("SELECT : tri et pagination", () => {
 });
 
 describe("SELECT : immuabilité", () => {
+    // C'est ce qui permet de construire la liste des carnets une fois, puis d'en tirer la page (`limit`, `offset`)
+    // et le total (`fetchTotal`) sans que l'un modifie l'autre.
     it("chaque méthode renvoie une nouvelle requête et laisse l'originale intacte", () => {
         const base = from(journeys).select({ id: journeys.columns.id });
 
@@ -140,6 +147,7 @@ describe("SELECT : lecture des résultats", () => {
         expectTypeOf(row).toEqualTypeOf<{ readonly id: number; readonly name: string | null }>();
     });
 
+    // Une colonne renvoyée en trop par la base (ici un hachage de mot de passe) ne sort pas de `parseRow`.
     it("ne garde que les champs sélectionnés", () => {
         expect(query.parseRow({ id: 1, name: "Ana", password_hash: "secret" })).toEqual({ id: 1, name: "Ana" });
     });
@@ -156,6 +164,8 @@ describe("SELECT : lecture des résultats", () => {
         );
     });
 
+    // §2.11 : un résultat de base est une donnée extérieure, vérifiée avant usage. Le message nomme la colonne,
+    // jamais la valeur, qui peut être une donnée personnelle (ici un courriel).
     it("refuse une valeur du mauvais type, sans la révéler dans le message", () => {
         const error = (() => {
             try {
@@ -200,6 +210,8 @@ describe("SELECT : jointures", () => {
         expectTypeOf(row).toEqualTypeOf<{ readonly id: number; readonly stepTitle: string | null }>();
     });
 
+    // `where` est appelé avant `innerJoin`, mais le ON s'écrit avant le WHERE dans le SQL. C'est pour cela que
+    // les `$n` ne sont numérotés qu'au rendu final, et non au moment où chaque condition est ajoutée.
     it("numérote les valeurs dans l'ordre du SQL : celles du ON avant celles du WHERE", () => {
         const query = from(journeys)
             .select({ id: journeys.columns.id })
@@ -217,6 +229,10 @@ describe("SELECT : jointures", () => {
 });
 
 describe("SELECT : regroupement et agrégats", () => {
+    // La requête de la liste des carnets (§3.2). Deux choix à savoir expliquer :
+    // - `countDistinct` : avec deux jointures, chaque étape est répétée une fois par commentaire ;
+    // - le filtre sur `deleted_at` est dans le ON : dans le WHERE, un carnet dont tous les commentaires
+    //   sont supprimés disparaîtrait de la liste.
     it("compte les étapes et les commentaires de chaque carnet, et trie par nombre d'étapes", () => {
         const query = from(journeys)
             .select({
@@ -271,6 +287,8 @@ describe("SELECT : regroupement et agrégats", () => {
 });
 
 describe("SELECT : total pour la pagination", () => {
+    // Le total renvoyé avec la page (§3.2) : mêmes filtres que la liste, mais sans LIMIT ni OFFSET,
+    // sinon il ne dépasserait jamais la taille de la page.
     it("compte les lignes de la requête sans son tri ni sa pagination, en gardant ses valeurs liées", () => {
         const query = from(journeys)
             .select({ id: journeys.columns.id })
@@ -285,6 +303,8 @@ describe("SELECT : total pour la pagination", () => {
         });
     });
 
+    // Pourquoi une sous-requête : un COUNT(*) ajouté à une requête groupée compterait les lignes de chaque groupe,
+    // au lieu du nombre de groupes, c'est-à-dire de lignes, que la page affiche.
     it("compte les groupes, et non les lignes de chaque groupe, quand la requête a un GROUP BY", () => {
         const query = from(journeys)
             .select({ author: journeys.columns.author_id, journeys: countDistinct(journeys.columns.id) })

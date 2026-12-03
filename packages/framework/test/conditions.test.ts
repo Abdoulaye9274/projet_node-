@@ -51,6 +51,7 @@ describe("Comparaisons", () => {
         expect(render(condition)).toEqual({ text: `"journeys"."id" ${operator} $1`, values: [7] });
     });
 
+    // Un filtre comme la visibilité vient du client (`?visibility=…`) : c'est le cas d'injection le plus direct.
     it("lie la valeur au lieu de la recopier, même si elle contient du SQL", () => {
         const attack = "public' OR '1'='1";
 
@@ -95,6 +96,8 @@ describe("Recherche de texte", () => {
         });
     });
 
+    // Ce n'est pas une injection, la valeur reste liée. Mais sans échappement, une recherche « 50% » trouverait
+    // tout ce qui contient 50, et « _ » remplacerait n'importe quel caractère.
     it("contains échappe %, _ et \\ pour les chercher littéralement", () => {
         expect(render(contains(title, "50%_off\\")).values).toEqual(["%50\\%\\_off\\\\%"]);
     });
@@ -113,6 +116,7 @@ describe("Valeurs nulles et listes", () => {
         });
     });
 
+    // `IN ()` est une erreur de syntaxe en SQL : une liste vide venue d'un filtre ne doit pas faire échouer la requête.
     it("inList avec une liste vide ne correspond à aucune ligne", () => {
         expect(render(inList(visibility, []))).toEqual({ text: "FALSE", values: [] });
     });
@@ -139,6 +143,8 @@ describe("Combinaisons ET / OU", () => {
         });
     });
 
+    // Les parenthèses sont une question de sécurité : sans elles, `public AND titre OR résumé` se lirait
+    // `(public AND titre) OR résumé`, et un carnet privé ressortirait par la seconde branche.
     it("garde le sens des conditions imbriquées et numérote les valeurs dans l'ordre", () => {
         const condition = and(eq(visibility, "public"), or(contains(title, "lac"), contains(summary, "lac")));
 
@@ -148,6 +154,7 @@ describe("Combinaisons ET / OU", () => {
         });
     });
 
+    // `and()` sert aussi à viser volontairement toutes les lignes d'un update ou d'un deleteFrom : `where(and())`.
     it("and sans condition est toujours vraie, or sans condition toujours fausse", () => {
         expect(render(and())).toEqual({ text: "TRUE", values: [] });
         expect(render(or())).toEqual({ text: "FALSE", values: [] });

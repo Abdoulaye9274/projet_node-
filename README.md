@@ -7,6 +7,175 @@ Framework HTTP développé en TypeScript
 - packages/framework : framework HTTP réutilisable
 - apps/api : application de carnet de voyage
 
+## Base de données et Query Builder
+
+Le framework gère lui-même la connexion à PostgreSQL (module `pg`) et fournit un Query Builder
+pour écrire les requêtes. Toutes les requêtes passent par lui : l'application ne peut pas envoyer
+de SQL écrit à la main. Le code est dans `packages/framework/src/orm/`.
+
+### Connexion
+
+```ts
+// Dans le module de configuration de l'application, seul endroit qui lit process.env :
+const database = await openDatabase(parseDatabaseConfig(process.env));
+
+// À l'arrêt de l'application :
+await closeDatabase(database);
+```
+
+| Variable | Rôle | Par défaut |
+|---|---|---|
+| `DATABASE_URL` | chaîne de connexion `postgres://…` | obligatoire |
+| `DATABASE_POOL_MAX` | nombre maximal de connexions ouvertes | 10 |
+| `DATABASE_CONNECTION_TIMEOUT_MS` | délai pour obtenir une connexion | 5000 |
+
+`openDatabase` vérifie que la base répond dès le démarrage. Une configuration invalide lève une
+`DatabaseConfigError` qui nomme la variable fautive, sans afficher sa valeur.
+
+### Déclarer les tables
+
+Chaque table est déclarée une fois, avec le type de ses colonnes :
+
+```ts
+const journeys = defineTable("journeys", {
+    id: withDefault(integer()),
+    author_id: integer(),
+    title: text(),
+    summary: nullable(text()),
+    visibility: text(),
+    created_at: withDefault(timestamp()),
+});
+```
+
+Cette déclaration sert deux fois : elle donne la liste des colonnes qu'une requête a le droit
+d'utiliser, et chaque ligne renvoyée par la base est vérifiée d'après elle avant d'arriver dans le code.
+
+- `integer()`, `text()`, `boolean()`, `timestamp()` (lu en `Date`) : les types de colonnes ;
+- `nullable(type)` : la colonne accepte null ;
+- `withDefault(type)` : la base remplit la colonne quand une insertion ne la donne pas (`serial`, `DEFAULT now()`).
+
+Les identifiants doivent être des `integer` ou des `serial` : `pg` renvoie un `bigint` sous forme de
+texte, que `integer()` refuse.
+
+### Lire
+
+```ts
+const list = from(journeys)
+    .select({
+        id: journeys.columns.id,
+        title: journeys.columns.title,
+        stepsCount: countDistinct(steps.columns.id),
+    })
+    .leftJoin(steps, eqColumn(steps.columns.journey_id, journeys.columns.id))
+    .where(eq(journeys.columns.visibility, "public"))
+    .where(contains(journeys.columns.title, search))
+    .groupBy(journeys.columns.id)
+    .orderBy(countDistinct(steps.columns.id), "desc");
+
+// { id: number; title: string; stepsCount: number }[]
+const rows = await fetchAll(database, list.limit(20).offset(40));
+// Nombre total de lignes, sans tenir compte de limit ni d'offset : pour la pagination.
+const total = await fetchTotal(database, list);
+// La première ligne, ou undefined.
+const journey = await fetchFirst(database, from(journeys).where(eq(journeys.columns.id, 4)));
+```
+
+Une requête est immuable : chaque méthode renvoie une nouvelle requête. On peut donc partir d'une
+requête commune et lui ajouter des filtres selon les paramètres reçus.
+
+| Besoin | Fonctions |
+|---|---|
+| Conditions | `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `like`, `ilike`, `contains`, `isNull`, `isNotNull`, `inList`, `and`, `or` |
+| Jointures | `innerJoin`, `leftJoin`, et `eqColumn` pour comparer deux colonnes |
+| Agrégats | `countAll`, `count`, `countDistinct`, `sum`, `avg`, `min`, `max`, avec `groupBy` |
+| Tri et pagination | `orderBy(colonne ou agrégat, "asc" ou "desc")`, `limit`, `offset`, `fetchTotal` |
+
+- Plusieurs appels à `where` se combinent avec AND.
+- `contains` cherche un texte sans tenir compte de la casse ; `%` et `_` y sont cherchés tels quels.
+- Après un `leftJoin`, les colonnes de la table jointe peuvent valoir null : on les sélectionne
+  avec `orNull(colonne)`. Sans `orNull`, la lecture échoue avec une `QueryResultError`.
+- Avec plusieurs jointures, on compte avec `countDistinct` : joindre les étapes puis les commentaires
+  multiplie les lignes, et `count` compterait chaque étape une fois par commentaire.
+
+Le critère de tri demandé par le client n'entre jamais tel quel dans la requête : on le traduit
+avec une table fixe, et une valeur inconnue donne le tri par défaut.
+
+```ts
+const sorts = new Map<string, Expression<unknown>>([
+    ["created", journeys.columns.created_at],
+    ["steps", countDistinct(steps.columns.id)],
+]);
+const sort = sorts.get(requestedSort) ?? journeys.columns.created_at;
+```
+
+### Écrire
+
+```ts
+// Inscription : si le courriel est déjà pris, aucune ligne n'est renvoyée, sans erreur.
+const [created] = await fetchAll(
+    database,
+    insertInto(users, { email, password_hash, display_name })
+        .onConflictDoNothing()
+        .returning({ id: users.columns.id }),
+);
+
+// Modification réservée à l'autrice : 0 ligne modifiée si le carnet n'existe pas ou n'est pas à elle.
+const changed = await run(
+    database,
+    update(journeys, { title: body.title, summary: body.summary })
+        .where(eq(journeys.columns.id, journeyId))
+        .where(eq(journeys.columns.author_id, userId)),
+);
+
+// Suppression logique, puis suppression définitive.
+await run(database, update(comments, { deleted_at: new Date() }).where(eq(comments.columns.id, commentId)));
+await run(database, deleteFrom(steps).where(eq(steps.columns.id, stepId)));
+```
+
+- `run` renvoie le nombre de lignes touchées. `returning` renvoie les colonnes demandées, à lire avec `fetchAll`.
+- Une colonne absente ou `undefined` n'est pas écrite. `null` écrit NULL, seulement dans une colonne `nullable`.
+- Les colonnes obligatoires d'un `insertInto` sont vérifiées à la compilation.
+- À l'exécution, une colonne non déclarée ou une valeur du mauvais type (`NaN` pour un entier, par
+  exemple) lève une `QueryBuilderError`. Une colonne déclarée reste acceptée : c'est à la validation
+  de l'application de choisir les champs écrits (l'auteur vient du jeton, jamais du corps de la requête).
+- `update` et `deleteFrom` sans `where` refusent de s'exécuter, car ils toucheraient toutes les lignes.
+  `where(and())` les vise toutes volontairement.
+
+### Transactions
+
+```ts
+await database.transaction(async (transaction) => {
+    for (const [index, stepId] of orderedStepIds.entries()) {
+        await run(transaction, update(steps, { position: index + 1 }).where(eq(steps.columns.id, stepId)));
+    }
+});
+```
+
+Les requêtes passées à `transaction` s'exécutent sur une même connexion : COMMIT si la fonction
+réussit, ROLLBACK si elle lève une erreur, qui est ensuite relancée. Pour ce réordonnancement, une
+contrainte d'unicité sur `(journey_id, position)` doit être déclarée `DEFERRABLE INITIALLY DEFERRED` :
+sinon deux étapes ont brièvement la même position, et PostgreSQL refuse.
+
+### Sécurité
+
+- Chaque valeur devient un paramètre lié (`$1`, `$2`…), y compris celles de `limit` et `offset` :
+  aucune valeur n'est collée dans le texte SQL.
+- Les noms de tables et de colonnes ne viennent que des déclarations `defineTable`. Ils sont vérifiés
+  (lettres, chiffres et `_`) et entourés de guillemets. Le sens du tri, les opérateurs et les fonctions
+  viennent de listes fixes du Query Builder.
+- Aucune requête brute : la fonction qui fabrique une requête exécutable (`compileQuery`) n'est pas
+  exportée, et `database.execute` n'accepte que ce type de requête.
+- Trois erreurs, dont aucun message ne recopie une valeur :
+  - `QueryBuilderError` : requête mal construite, détectée avant tout envoi à la base ;
+  - `QueryResultError` : une ligne renvoyée ne correspond pas au schéma déclaré ;
+  - `DatabaseError` : échec de PostgreSQL, avec un message générique. L'erreur du pilote est gardée
+    dans `cause`, pour les journaux uniquement.
+
+### Limites
+
+Non pris en charge, faute de besoin dans l'application : `HAVING`, les jointures `RIGHT` et `FULL`,
+l'insertion de plusieurs lignes en une requête, les calculs dans `SET` (`position = position + 1`)
+et les sous-requêtes (en dehors du total).
 ## Contrat HTTP
 
 Le framework expose `routeRegistry`, `RequestContext`, `Controller` et `HttpResponse`

@@ -10,6 +10,21 @@ export {
 } from "./middleware.ts";
 export { runMiddlewareChain } from "./middleware-chain.ts";
 
+// Authentification : chaque fabrique reçoit son bloc de configuration (config.passwordHash, config.jwt).
+export {
+    createPasswordHasher,
+    PasswordTooLongError,
+    type PasswordHasher,
+    type PasswordHashOptions,
+} from "./auth/password.ts";
+export {
+    createTokenService,
+    type TokenClaims,
+    type TokenOptions,
+    type TokenService,
+} from "./auth/tokens.ts";
+export { createAuthMiddleware, createRoleMiddleware } from "./auth/middleware.ts";
+
 // Base de données. compileQuery reste interne au Query Builder.
 export {
     parseDatabaseConfig,

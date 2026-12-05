@@ -1,5 +1,6 @@
 import type { IncomingHttpHeaders } from "node:http";
 import { loadConfig } from "./config.ts";
+import type { TokenClaims } from "./auth/tokens.ts";
 
 export type HttpResponse = {
     // Le kernel lit ces trois champs et ne demande jamais au contrôleur
@@ -22,6 +23,8 @@ export type RequestContext = {
     ip?: string;
     routeName?: string;
     apiVersion?: string;
+    // Rempli par createAuthMiddleware quand le jeton est valide : qui appelle, et avec quel rôle.
+    auth?: TokenClaims;
 };
 
 export type Controller = (

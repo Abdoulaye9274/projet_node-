@@ -216,3 +216,79 @@ Le rate limiter expose `.clear()` pour arrêter ses timers et isoler les tests.
 
 La limite de taille du corps HTTP entrant reste à implémenter; elle est distincte de
 la taille maximale des fichiers téléversés configurée par `loadConfig()`.
+
+## Authentification et mots de passe
+
+Le framework fournit le hachage des mots de passe (`bcryptjs`), les jetons signés (`jsonwebtoken`) et
+deux middlewares de contrôle d'accès. Le code est dans `packages/framework/src/auth/`. L'authentification
+par jeton est facultative : une application qui ne crée pas de service de jetons n'a pas besoin de
+`JWT_SECRET`.
+
+Comme `createRateLimiter(config.rateLimit)`, chaque fabrique reçoit son bloc de la configuration chargée
+par `loadConfig()`, et revérifie ses options dès sa création :
+
+```ts
+const config = loadConfig();
+
+const passwords = createPasswordHasher(config.passwordHash);
+const tokens = createTokenService(config.jwt); // lève une erreur qui nomme JWT_SECRET s'il manque
+
+// Inscription : seule l'empreinte est enregistrée.
+const passwordHash = await passwords.hash(password);
+
+// Connexion : findUserByEmail (code de l'application) renvoie undefined pour un courriel inconnu.
+const login: Controller = async ({ body }) => {
+    const { email, password } = validateLogin(body);
+    const user = await findUserByEmail(email);
+
+    // Même réponse, et même durée, pour un compte inexistant et pour un mauvais mot de passe.
+    if (!(await passwords.verify(password, user?.passwordHash)) || user === undefined) {
+        return { status: 401, body: { error: "Unauthorized" } };
+    }
+
+    return { body: { token: tokens.sign({ userId: String(user.id), role: user.role }) } };
+};
+
+// Routes protégées : 401 sans jeton valide, 403 si le rôle ne suffit pas.
+const auth = createAuthMiddleware(tokens);
+
+routeRegistry.group(
+    { prefix: "/admin", namePrefix: "admin.", middleware: [auth, createRoleMiddleware("admin")] },
+    (admin) => {
+        admin.get("/users", listUsers).name("users");
+    }
+);
+
+// Derrière `auth`, le contrôleur lit l'utilisateur dans le contexte.
+const me: Controller = ({ auth }) => ({ body: { userId: auth?.userId, role: auth?.role } });
+```
+
+| Variable | Rôle | Par défaut |
+|---|---|---|
+| `JWT_SECRET` | secret de signature des jetons, 32 octets minimum | aucun, exigé seulement par `createTokenService` |
+| `JWT_EXPIRES_IN` | durée de vie d'un jeton : `30s`, `15m`, `1h`, `7d`… | `1h` |
+| `BCRYPT_SALT_ROUNDS` | coût du hachage, de 4 à 31 | 10 |
+
+### Sécurité
+
+- Le jeton est signé en HS256, le seul algorithme accepté à la vérification : un jeton qui annonce un
+  autre algorithme, ou `none` (sans signature), est refusé. La signature puis l'expiration sont
+  vérifiées à chaque requête ; le jeton n'est jamais simplement décodé.
+- Le contenu du jeton est relu comme une donnée inconnue : `sub` (identifiant), `role` et `exp`
+  doivent être présents et du bon type, sinon le jeton est refusé.
+- `createAuthMiddleware` lit l'en-tête `Authorization: Bearer <jeton>`. Jeton absent, invalide ou
+  expiré : 401 avec `WWW-Authenticate: Bearer`. Sinon, `context.auth` reçoit `{ userId, role }`.
+  `createRoleMiddleware(...rôles)` répond ensuite 403 si le rôle ne fait pas partie de la liste.
+- Chaque hachage tire un sel aléatoire. Le sel et le coût sont rangés dans l'empreinte : changer
+  `BCRYPT_SALT_ROUNDS` n'empêche pas de vérifier les anciennes empreintes.
+- bcrypt ne lit que les 72 premiers octets d'un mot de passe. Au-delà, `hash` lève une
+  `PasswordTooLongError` et `verify` renvoie `false`, au lieu de tronquer en silence.
+- `verify(motDePasse, undefined)` compare quand même le mot de passe à une empreinte factice, au
+  même coût : un compte inexistant ne répond pas plus vite qu'un mauvais mot de passe.
+
+### Limites
+
+- `context.auth` est facultatif dans le type `RequestContext` : TypeScript ne sait pas quels
+  middlewares précèdent un contrôleur, qui doit donc traiter le cas `undefined`.
+- Aucune liste de révocation : se déconnecter consiste à oublier le jeton côté client, et
+  l'expiration reste la protection (§ 3.1 du sujet).

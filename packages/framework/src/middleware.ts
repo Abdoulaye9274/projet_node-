@@ -7,6 +7,7 @@ import {
     findHeader,
     serializeResponseBody,
 } from "./http-response.ts";
+import { createErrorResponse } from "./http-error.ts";
 import type { Middleware } from "./router.ts";
 
 export type RateLimitOptions = {
@@ -122,9 +123,12 @@ export function createRateLimiter(
             scheduleExpiration(key, entry);
 
             return {
-                status: 429,
+                ...createErrorResponse(
+                    429,
+                    "TOO_MANY_REQUESTS",
+                    "Too Many Requests"
+                ),
                 headers: { "Retry-After": String(retryAfter) },
-                body: { error: "Too Many Requests" },
             };
         }
 

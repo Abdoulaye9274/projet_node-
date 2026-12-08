@@ -4,6 +4,8 @@ import {
     type Server,
     type ServerResponse,
 } from "node:http";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import {
     findHeader,
     isJsonContentType,
@@ -12,6 +14,8 @@ import {
 import { runMiddlewareChain } from "./middleware-chain.ts";
 import { loadConfig } from "./config.ts";
 import { routeRegistry } from "./router.ts";
+import { closeDatabase, openDatabase, type Database } from "./orm/database.ts";
+import { createErrorResponse, HttpError } from "./http-error.ts";
 import type { FrameworkConfig } from "./config.ts";
 import type {
     Controller,
@@ -134,15 +138,15 @@ function readRequestBuffer(
     });
 }
 
-function sendHttpResponse(
+async function sendHttpResponse(
     response: ServerResponse,
     httpResponse: HttpResponse
-): void {
+): Promise<void> {
     // Ce point est l'unique frontière où HttpResponse devient un ServerResponse Node.js.
     const headers = httpResponse.headers ?? {};
     const contentType = findHeader(headers, "Content-Type");
     const contentEncoding = findHeader(headers, "Content-Encoding");
-    let body: string | Uint8Array;
+    let body: string | Uint8Array | Readable;
 
     if (contentEncoding !== undefined) {
         if (!(httpResponse.body instanceof Uint8Array)) {
@@ -152,6 +156,8 @@ function sendHttpResponse(
         }
 
         body = httpResponse.body;
+    } else if (httpResponse.body instanceof Readable) {
+        body = httpResponse.body;
     } else {
         body = serializeResponseBody(httpResponse.body, contentType);
     }
@@ -159,18 +165,26 @@ function sendHttpResponse(
     response.statusCode = httpResponse.status ?? 200;
 
     if (contentType === undefined) {
-        // L'absence de Content-Type explicite est une convention JSON du framework.
-        response.setHeader("Content-Type", "application/json; charset=utf-8");
+        response.setHeader(
+            "Content-Type",
+            body instanceof Readable
+                ? "application/octet-stream"
+                : "application/json; charset=utf-8"
+        );
     }
 
     for (const [name, value] of Object.entries(headers)) {
         response.setHeader(name, value);
     }
 
-    response.end(body);
+    if (body instanceof Readable) {
+        await pipeline(body, response);
+    } else {
+        response.end(body);
+    }
 }
 
-function sendInternalServerError(response: ServerResponse): void {
+async function sendInternalServerError(response: ServerResponse): Promise<void> {
     // Si les en-têtes ont déjà été envoyés, on ferme la connexion au lieu
     // d'essayer d'écrire une seconde réponse HTTP.
     if (response.headersSent) {
@@ -178,9 +192,14 @@ function sendInternalServerError(response: ServerResponse): void {
         return;
     }
 
-    response.statusCode = 500;
-    response.setHeader("Content-Type", "application/json; charset=utf-8");
-    response.end(JSON.stringify({ error: "Internal Server Error" }));
+    await sendHttpResponse(
+        response,
+        createErrorResponse(
+            500,
+            "INTERNAL_SERVER_ERROR",
+            "Internal Server Error"
+        )
+    );
 }
 
 async function handleRequest(
@@ -192,10 +211,10 @@ async function handleRequest(
     const url = request.url;
 
     if (method === undefined || url === undefined) {
-        sendHttpResponse(response, {
-            status: 400,
-            body: { error: "Bad Request" },
-        });
+        await sendHttpResponse(
+            response,
+            createErrorResponse(400, "BAD_REQUEST", "Bad Request")
+        );
         return;
     }
 
@@ -222,16 +241,16 @@ async function handleRequest(
             ? {}
             : { routeName: result.route.name ?? result.route.path }),
         apiVersion:
-            result.route?.apiVersion ?? config.api.defaultVersion,
+            result.apiVersion ??
+            result.route?.apiVersion ??
+            config.api.defaultVersion,
     };
 
     let controller: Controller;
 
     if (result.status === 404) {
-        controller = () => ({
-            status: 404,
-            body: { error: "Not Found" },
-        });
+        controller = () =>
+            createErrorResponse(404, "NOT_FOUND", "Not Found");
     } else if (result.status === 405) {
         const allowedMethods = result.allowedMethods;
 
@@ -240,9 +259,13 @@ async function handleRequest(
         }
 
         controller = () => ({
-            status: 405,
+            ...createErrorResponse(
+                405,
+                "METHOD_NOT_ALLOWED",
+                "Method Not Allowed",
+                { allowedMethods }
+            ),
             headers: { Allow: allowedMethods.join(", ") },
-            body: { error: "Method Not Allowed" },
         });
     } else if (result.status === 200 && result.route !== undefined) {
         controller = result.route.handler;
@@ -274,35 +297,65 @@ async function handleRequest(
                 return await controller(context);
             } catch (error) {
                 if (error instanceof InvalidJsonBodyError) {
-                    return { status: 400, body: { error: "Bad Request" } };
+                    return createErrorResponse(
+                        400,
+                        "INVALID_JSON",
+                        "The request body contains invalid JSON."
+                    );
                 }
 
                 if (error instanceof PayloadTooLargeError) {
-                    return {
-                        status: 413,
-                        body: { error: "Payload Too Large" },
-                    };
+                    return createErrorResponse(
+                        413,
+                        "PAYLOAD_TOO_LARGE",
+                        "Payload Too Large"
+                    );
                 }
 
-                throw error;
+                if (error instanceof HttpError) {
+                    return error.toResponse();
+                }
+
+                console.error(error);
+                return createErrorResponse(
+                    500,
+                    "INTERNAL_SERVER_ERROR",
+                    "Internal Server Error"
+                );
             }
         }
     );
 
-    sendHttpResponse(response, httpResponse);
+    await sendHttpResponse(response, httpResponse);
 }
 
-export function startServer(port: number, host?: string): Promise<Server> {
-    const config = loadConfig();
-    const listenHost = host ?? config.server.host;
+function startServerWithConfig(
+    config: FrameworkConfig,
+    port: number,
+    host: string
+): Promise<Server> {
+    routeRegistry.setDefaultApiVersion(config.api.defaultVersion);
 
     return new Promise((resolve, reject) => {
         const server = createServer((request, response) => {
-            void handleRequest(request, response, config).catch((error: unknown) => {
-                // Les détails restent dans les logs; le client reçoit une erreur générique.
-                console.error(error);
-                sendInternalServerError(response);
-            });
+            void handleRequest(request, response, config).catch(
+                (error: unknown) => {
+                    if (!(error instanceof HttpError)) {
+                        console.error(error);
+                    }
+
+                    const sending =
+                        error instanceof HttpError
+                            ? sendHttpResponse(response, error.toResponse())
+                            : sendInternalServerError(response);
+
+                    void sending.catch((sendError: unknown) => {
+                        response.destroy(
+                            sendError instanceof Error ? sendError : undefined
+                        );
+                    });
+                }
+            );
         });
 
         function onListening() {
@@ -318,8 +371,14 @@ export function startServer(port: number, host?: string): Promise<Server> {
         server.once("listening", onListening);
         server.once("error", onError);
 
-        server.listen(port, listenHost);
+        server.listen(port, host);
     });
+}
+
+export function startServer(port: number, host?: string): Promise<Server> {
+    const config = loadConfig();
+
+    return startServerWithConfig(config, port, host ?? config.server.host);
 }
 
 export function stopServer(server: Server): Promise<void> {
@@ -332,4 +391,106 @@ export function stopServer(server: Server): Promise<void> {
             }
         });
     });
+}
+
+export type KernelOptions = {
+    config?: FrameworkConfig;
+    registerRoutes?: (database: Database | undefined) => void;
+};
+
+export type Kernel = {
+    readonly config: FrameworkConfig;
+    start(): Promise<Server>;
+    stop(): Promise<void>;
+};
+
+export function createKernel(options: KernelOptions = {}): Kernel {
+    const config = options.config ?? loadConfig();
+    let database: Database | undefined;
+    let server: Server | undefined;
+    let stopPromise: Promise<void> | undefined;
+    let started = false;
+
+    // La configuration est fixée ici, avant l'enregistrement des routes.
+    routeRegistry.setDefaultApiVersion(config.api.defaultVersion);
+
+    const removeSignalHandlers = () => {
+        process.removeListener("SIGINT", handleShutdownSignal);
+        process.removeListener("SIGTERM", handleShutdownSignal);
+    };
+
+    const stop = (): Promise<void> => {
+        if (stopPromise !== undefined) {
+            return stopPromise;
+        }
+
+        removeSignalHandlers();
+        const runningServer = server;
+        const openedDatabase = database;
+        server = undefined;
+        database = undefined;
+
+        // server.close attend les requêtes en cours avant de fermer la base.
+        stopPromise = (async () => {
+            try {
+                if (runningServer !== undefined) {
+                    await stopServer(runningServer);
+                }
+            } finally {
+                if (openedDatabase !== undefined) {
+                    await closeDatabase(openedDatabase);
+                }
+            }
+        })();
+
+        return stopPromise;
+    };
+
+    function handleShutdownSignal(): void {
+        void stop().then(
+            () => {
+                process.exitCode = 0;
+            },
+            (error: unknown) => {
+                console.error("Échec de l'arrêt du serveur :", error);
+                process.exitCode = 1;
+            }
+        );
+    }
+
+    return {
+        config,
+        async start(): Promise<Server> {
+            if (started || stopPromise !== undefined) {
+                throw new Error("Ce kernel a déjà été démarré ou arrêté.");
+            }
+
+            started = true;
+
+            try {
+                if (config.database !== undefined) {
+                    database = await openDatabase(config.database);
+                }
+
+                options.registerRoutes?.(database);
+                server = await startServerWithConfig(
+                    config,
+                    config.server.port,
+                    config.server.host
+                );
+                process.once("SIGINT", handleShutdownSignal);
+                process.once("SIGTERM", handleShutdownSignal);
+
+                return server;
+            } catch (error) {
+                if (database !== undefined) {
+                    await closeDatabase(database);
+                    database = undefined;
+                }
+
+                throw error;
+            }
+        },
+        stop,
+    };
 }

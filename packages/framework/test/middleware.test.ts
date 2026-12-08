@@ -6,6 +6,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     createCompressionMiddleware,
+    createErrorResponse,
     createLoggerMiddleware,
     createRateLimiter,
     routeRegistry,
@@ -66,10 +67,8 @@ describe("Chaîne middleware", () => {
     it("permet d'interrompre la chaîne sans appeler le contrôleur", async () => {
         // Un middleware peut répondre directement, par exemple pour refuser une requête.
         const controller = vi.fn(() => ({ body: "controller" }));
-        const stop: Middleware = () => ({
-            status: 401,
-            body: { error: "Unauthorized" },
-        });
+        const stop: Middleware = () =>
+            createErrorResponse(401, "UNAUTHORIZED", "Unauthorized");
 
         const response = await runMiddlewareChain(
             context,

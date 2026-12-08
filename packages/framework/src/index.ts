@@ -1,6 +1,8 @@
 export const FRAMEWORK_VERSION: string = "0.1.0";
 
-export { startServer, stopServer } from "./kernel.ts";
+export { createKernel, startServer, stopServer } from "./kernel.ts";
+export type { Kernel, KernelOptions } from "./kernel.ts";
+export { createErrorResponse, HttpError } from "./http-error.ts";
 export { routeRegistry, RouteDeclaration, RouteGroup } from "./router.ts";
 export { loadConfig } from "./config.ts";
 export {

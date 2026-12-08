@@ -1,4 +1,5 @@
 import type { Controller, HttpResponse, RequestContext } from "../router.ts";
+import { createErrorResponse } from "../http-error.ts";
 import { object, type ObjectOutput, type ValidationIssue, type Validator } from "./validators.ts";
 
 /** Les parties de la requête qu'un contrôleur peut faire valider. Une partie non déclarée n'est pas vérifiée. */
@@ -39,14 +40,10 @@ export function validated<S extends RequestShape>(shape: S, handler: ValidatedCo
  * ne sait pas exprimer (une position qui dépasse le nombre d'étapes du carnet, par exemple).
  */
 export function validationErrorResponse(issues: readonly ValidationIssue[]): HttpResponse {
-    return {
-        status: 422,
-        body: {
-            error: {
-                code: "VALIDATION_FAILED",
-                message: "Les données envoyées sont invalides.",
-                details: issues,
-            },
-        },
-    };
+    return createErrorResponse(
+        422,
+        "VALIDATION_FAILED",
+        "Les données envoyées sont invalides.",
+        issues
+    );
 }

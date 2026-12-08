@@ -1,10 +1,9 @@
 import type { IncomingHttpHeaders } from "node:http";
-import { loadConfig } from "./config.ts";
 import type { TokenClaims } from "./auth/tokens.ts";
 
 export type HttpResponse = {
     // Le kernel lit ces trois champs et ne demande jamais au contrôleur
-    // de manipuler directement ServerResponse de Node.js.
+    // de manipuler ServerResponse; un corps Readable est aussi envoyé en flux.
     status?: number;
     headers?: Record<string, string>;
     body: unknown;
@@ -59,6 +58,7 @@ export type RouteResult = {
     route?: Route;
     params?: Record<string, string>;
     allowedMethods?: string[];
+    apiVersion?: string;
 }
 
 /**
@@ -143,6 +143,7 @@ export class RouteRegistry {
     private namedRoutes = new Map<string, Route>();
     private globalMiddlewares: Middleware[] = [];
     private registeredRoutes = new Set<Route>();
+    private defaultApiVersion = "v1";
 
     constructor(routes: Route[] = []) {
         // La construction conserve aussi l'ancien usage: créer un registre
@@ -299,8 +300,7 @@ export class RouteRegistry {
         options: VersionedRouteGroupOptions,
         callback: (group: RouteGroup) => void
     ): this {
-        const apiVersion =
-            options.version ?? loadConfig().api.defaultVersion;
+        const apiVersion = options.version ?? this.defaultApiVersion;
 
         if (!/^v[1-9]\d*$/.test(apiVersion)) {
             throw new Error(
@@ -318,6 +318,14 @@ export class RouteRegistry {
 
         callback(group);
         return this;
+    }
+
+    setDefaultApiVersion(version: string): void {
+        if (!/^v[1-9]\d*$/.test(version)) {
+            throw new Error(`Version API invalide "${version}"`);
+        }
+
+        this.defaultApiVersion = version;
     }
 
     use(middleware: Middleware): this {
@@ -357,7 +365,7 @@ export class RouteRegistry {
             throw new Error(`Route nommée inconnue : ${name}`);
         }
 
-        return route.path.replace(/\{([^}]+)\}/g, (_match, rawName: string) => {
+        const path = route.path.replace(/\{([^}]+)\}/g, (_match, rawName: string) => {
             const isCatchAll = rawName.endsWith("...");
             const parameterName = isCatchAll
                 ? rawName.slice(0, -3)
@@ -376,6 +384,15 @@ export class RouteRegistry {
                 ? textValue.split("/").map(encodeURIComponent).join("/")
                 : encodeURIComponent(textValue);
         });
+
+        // Un chemin avec un segment vN explicite garde son préfixe existant.
+        const alreadyVersioned = route.path
+            .split("/")
+            .some((segment) => /^v[1-9]\d*$/.test(segment));
+
+        return route.apiVersion === undefined && !alreadyVersioned
+            ? joinPaths(`/${this.defaultApiVersion}`, path)
+            : path;
     }
 
     /**
@@ -395,6 +412,30 @@ export class RouteRegistry {
      * 4. Capture catch-all
      */
     resolve(method: string, path: string): RouteResult {
+        const result = this.resolvePath(method, path);
+
+        if (result.status !== 404) {
+            return result;
+        }
+
+        const versionPrefix = `/${this.defaultApiVersion}`;
+
+        if (path !== versionPrefix && !path.startsWith(`${versionPrefix}/`)) {
+            return result;
+        }
+
+        // Les routes simples sont stockées sans préfixe; la version par défaut leur est ajoutée à l'accès.
+        const unversionedPath = path.slice(versionPrefix.length) || "/";
+        const defaultRoute = this.resolvePath(method, unversionedPath);
+
+        if (defaultRoute.status === 404 || defaultRoute.route?.apiVersion !== undefined) {
+            return result;
+        }
+
+        return { ...defaultRoute, apiVersion: this.defaultApiVersion };
+    }
+
+    private resolvePath(method: string, path: string): RouteResult {
         const segments = splitPath(path);
 
         const matchingNode = findBestMatch(

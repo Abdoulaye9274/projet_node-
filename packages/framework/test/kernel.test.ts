@@ -1,12 +1,17 @@
 import { request as httpRequest } from "node:http";
+import { Readable } from "node:stream";
 import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
-import { startServer, stopServer } from "../src/kernel.ts";
 import {
+    createKernel,
     createCompressionMiddleware,
     createLoggerMiddleware,
     createRateLimiter,
+    HttpError,
+    loadConfig,
     routeRegistry,
+    startServer,
+    stopServer,
     type Controller,
     type HttpResponse,
     type Middleware,
@@ -17,10 +22,12 @@ describe("Kernel HTTP", () => {
     // Le kernel utilise le registre central: un test ne doit pas hériter des routes d'un autre.
     beforeEach(() => {
         routeRegistry.clear();
+        routeRegistry.setDefaultApiVersion("v1");
     });
 
     afterEach(() => {
         routeRegistry.clear();
+        routeRegistry.setDefaultApiVersion("v1");
         vi.restoreAllMocks();
     });
 
@@ -50,6 +57,96 @@ describe("Kernel HTTP", () => {
             expect(server.listening).toBe(true);
         } finally {
             await stopServer(server);
+        }
+    });
+
+    it("crée un kernel qui configure les routes et s'arrête proprement", async () => {
+        const config = loadConfig({
+            SERVER_HOST: "127.0.0.1",
+            SERVER_PORT: "0",
+            API_DEFAULT_VERSION: "v2",
+        });
+        const kernel = createKernel({
+            config,
+            registerRoutes: (database) => {
+                expect(database).toBeUndefined();
+                routeRegistry
+                    .get("/users", (context) => ({
+                        body: { version: context.apiVersion },
+                    }))
+                    .name("users.index");
+            },
+        });
+
+        const server = await kernel.start();
+
+        try {
+            expect(routeRegistry.urlFor("users.index")).toBe("/v2/users");
+            const address = server.address();
+
+            if (address === null || typeof address === "string") {
+                throw new Error("Impossible de récupérer le port");
+            }
+
+            const response = await fetch(
+                `http://127.0.0.1:${address.port}/v2/users`
+            );
+
+            expect(await response.json()).toEqual({ version: "v2" });
+        } finally {
+            await kernel.stop();
+        }
+
+        expect(server.listening).toBe(false);
+    });
+
+    it("attend une réponse en cours avant de terminer son arrêt", async () => {
+        let releaseController: () => void = () => undefined;
+        let markControllerStarted: () => void = () => undefined;
+        const controllerGate = new Promise<void>((resolve) => {
+            releaseController = resolve;
+        });
+        const controllerStarted = new Promise<void>((resolve) => {
+            markControllerStarted = resolve;
+        });
+        const kernel = createKernel({
+            config: loadConfig({ SERVER_HOST: "127.0.0.1", SERVER_PORT: "0" }),
+            registerRoutes: () => {
+                routeRegistry.get("/slow", async () => {
+                    markControllerStarted();
+                    await controllerGate;
+                    return { body: { complete: true } };
+                }).register();
+            },
+        });
+        const server = await kernel.start();
+        const address = server.address();
+
+        if (address === null || typeof address === "string") {
+            throw new Error("Impossible de récupérer le port");
+        }
+
+        const responsePromise = fetch(`http://127.0.0.1:${address.port}/slow`);
+
+        try {
+            await controllerStarted;
+            let stopped = false;
+            const stopPromise = kernel.stop().then(() => {
+                stopped = true;
+            });
+
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(stopped).toBe(false);
+
+            releaseController();
+            expect(await (await responsePromise).json()).toEqual({
+                complete: true,
+            });
+            await stopPromise;
+            expect(stopped).toBe(true);
+        } finally {
+            releaseController();
+            await kernel.stop();
         }
     });
     it("utilise SERVER_HOST sans casser la signature précédente", async () => {
@@ -201,7 +298,9 @@ describe("Kernel HTTP", () => {
             const response = await fetch(`${baseUrl}/unknown`);
 
             expect(response.status).toBe(404);
-            expect(await response.json()).toEqual({ error: "Not Found" });
+            expect(await response.json()).toEqual({
+                error: { code: "NOT_FOUND", message: "Not Found" },
+            });
         });
     });
 
@@ -220,7 +319,11 @@ describe("Kernel HTTP", () => {
             expect(response.status).toBe(405);
             expect(response.headers.get("allow")).toBe("GET");
             expect(await response.json()).toEqual({
-                error: "Method Not Allowed",
+                error: {
+                    code: "METHOD_NOT_ALLOWED",
+                    message: "Method Not Allowed",
+                    details: { allowedMethods: ["GET"] },
+                },
             });
         });
     });
@@ -323,6 +426,51 @@ describe("Kernel HTTP", () => {
         });
     });
 
+    it("envoie un corps Readable en flux sans le convertir en JSON", async () => {
+        routeRegistry.register({
+            method: "GET",
+            path: "/stream",
+            handler: () => ({
+                headers: { "Content-Type": "text/plain; charset=utf-8" },
+                body: Readable.from(["premier ", "deuxième"]),
+            }),
+        });
+
+        await withServer(async (baseUrl) => {
+            const response = await fetch(`${baseUrl}/stream`);
+
+            expect(response.headers.get("content-type")).toBe(
+                "text/plain; charset=utf-8"
+            );
+            expect(await response.text()).toBe("premier deuxième");
+        });
+    });
+
+    it("convertit une HttpError levée par un contrôleur au format commun", async () => {
+        routeRegistry.register({
+            method: "GET",
+            path: "/private",
+            handler: () => {
+                throw new HttpError(403, "FORBIDDEN", "Access denied", {
+                    resource: "journey",
+                });
+            },
+        });
+
+        await withServer(async (baseUrl) => {
+            const response = await fetch(`${baseUrl}/private`);
+
+            expect(response.status).toBe(403);
+            expect(await response.json()).toEqual({
+                error: {
+                    code: "FORBIDDEN",
+                    message: "Access denied",
+                    details: { resource: "journey" },
+                },
+            });
+        });
+    });
+
     it("attend le résultat d'un contrôleur asynchrone", async () => {
         routeRegistry.register({
             method: "GET",
@@ -356,7 +504,12 @@ describe("Kernel HTTP", () => {
             });
 
             expect(response.status).toBe(400);
-            expect(await response.json()).toEqual({ error: "Bad Request" });
+            expect(await response.json()).toEqual({
+                error: {
+                    code: "INVALID_JSON",
+                    message: "The request body contains invalid JSON.",
+                },
+            });
         });
     });
 
@@ -387,7 +540,10 @@ describe("Kernel HTTP", () => {
 
                 expect(response.status).toBe(400);
                 expect(await response.json()).toEqual({
-                    error: "Bad Request",
+                    error: {
+                        code: "INVALID_JSON",
+                        message: "The request body contains invalid JSON.",
+                    },
                 });
                 expect(log).toHaveBeenCalledWith(
                     expect.objectContaining({ status: 400 })
@@ -422,7 +578,10 @@ describe("Kernel HTTP", () => {
 
                 expect(response.status).toBe(413);
                 expect(await response.json()).toEqual({
-                    error: "Payload Too Large",
+                    error: {
+                        code: "PAYLOAD_TOO_LARGE",
+                        message: "Payload Too Large",
+                    },
                 });
             });
         } finally {
@@ -520,7 +679,10 @@ describe("Kernel HTTP", () => {
 
                 expect(response.statusCode).toBe(413);
                 expect(JSON.parse(response.body)).toEqual({
-                    error: "Payload Too Large",
+                    error: {
+                        code: "PAYLOAD_TOO_LARGE",
+                        message: "Payload Too Large",
+                    },
                 });
             });
 
@@ -575,7 +737,7 @@ describe("Kernel HTTP", () => {
 
             expect(response.status).toBe(500);
             expect(responseBody).toBe(
-                '{"error":"Internal Server Error"}'
+                '{"error":{"code":"INTERNAL_SERVER_ERROR","message":"Internal Server Error"}}'
             );
             expect(responseBody).not.toContain("private controller detail");
             expect(errorLog).toHaveBeenCalled();
@@ -670,7 +832,10 @@ describe("Kernel HTTP", () => {
                 expect(second.status).toBe(429);
                 expect(second.headers.get("retry-after")).toBe("30");
                 expect(await second.json()).toEqual({
-                    error: "Too Many Requests",
+                    error: {
+                        code: "TOO_MANY_REQUESTS",
+                        message: "Too Many Requests",
+                    },
                 });
             });
         } finally {
@@ -752,7 +917,9 @@ describe("Kernel HTTP", () => {
             const body = await response.text();
 
             expect(response.status).toBe(500);
-            expect(body).toBe('{"error":"Internal Server Error"}');
+            expect(body).toBe(
+                '{"error":{"code":"INTERNAL_SERVER_ERROR","message":"Internal Server Error"}}'
+            );
         });
 
         expect(controller).toHaveBeenCalledTimes(1);

@@ -1,4 +1,5 @@
 import type { HttpResponse, Middleware } from "../router.ts";
+import { createErrorResponse } from "../http-error.ts";
 import type { TokenService } from "./tokens.ts";
 
 /**
@@ -34,7 +35,7 @@ export function createRoleMiddleware(...roles: string[]): Middleware {
             return unauthorized();
         }
         if (!roles.includes(context.auth.role)) {
-            return { status: 403, body: { error: "Forbidden" } };
+            return createErrorResponse(403, "FORBIDDEN", "Forbidden");
         }
 
         return next();
@@ -44,9 +45,8 @@ export function createRoleMiddleware(...roles: string[]): Middleware {
 // L'en-tête WWW-Authenticate indique au client le schéma attendu (RFC 6750).
 function unauthorized(): HttpResponse {
     return {
-        status: 401,
+        ...createErrorResponse(401, "UNAUTHORIZED", "Unauthorized"),
         headers: { "WWW-Authenticate": "Bearer" },
-        body: { error: "Unauthorized" },
     };
 }
 

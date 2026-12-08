@@ -107,6 +107,23 @@ export {
 } from "./orm/write-queries.ts";
 export { fetchAll, fetchFirst, fetchTotal, run } from "./orm/fetch.ts";
 export { QueryBuilderError, QueryResultError } from "./orm/query-errors.ts";
+
+// Validation. Les validateurs sont regroupés sous `v` (`v.string()`, `v.object()`…) : leurs noms
+// croiseraient sinon ceux du schéma de base de données (`integer`, `boolean`, `nullable`, `withDefault`).
+export * as v from "./validation/validators.ts";
+export type {
+    Infer,
+    ObjectOutput,
+    ValidationIssue,
+    ValidationResult,
+    Validator,
+} from "./validation/validators.ts";
+export {
+    validated,
+    validationErrorResponse,
+    type RequestShape,
+    type ValidatedController,
+} from "./validation/request.ts";
 export type {
     Controller,
     HttpResponse,

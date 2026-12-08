@@ -217,6 +217,103 @@ Le rate limiter expose `.clear()` pour arrêter ses timers et isoler les tests.
 La limite de taille du corps HTTP entrant reste à implémenter; elle est distincte de
 la taille maximale des fichiers téléversés configurée par `loadConfig()`.
 
+## Validation
+
+Le framework fournit sa propre bibliothèque de validation (code dans `packages/framework/src/validation/`).
+On décrit le type attendu avec les validateurs regroupés sous `v`, et `validated(schema, controller)`
+construit un contrôleur qui vérifie la requête avant d'appeler le sien. Ce contrôleur reçoit les valeurs
+déjà vérifiées, avec leur type : aucune conversion à écrire.
+
+```ts
+import { routeRegistry, v, validated, type Infer } from "@projet/framework";
+
+const journeyInput = v.object({
+    title: v.string({ minLength: 1, maxLength: 120 }),
+    summary: v.optional(v.string({ maxLength: 2000 })),
+    visibility: v.withDefault(v.oneOf(["public", "private"]), "private"),
+    tags: v.withDefault(v.array(v.string({ minLength: 1, maxLength: 30 }), { maxLength: 10 }), []),
+});
+
+// { title: string; visibility: "public" | "private"; tags: string[]; summary?: string }
+type JourneyInput = Infer<typeof journeyInput>;
+
+routeRegistry.post(
+    "/journeys",
+    validated({ body: journeyInput }, (context, { body }) => {
+        // body est vérifié et typé ; un champ non déclaré (authorId, role…) en a été retiré.
+        return { status: 201, body };
+    })
+).name("journeys.store");
+
+// Les paramètres de route et la query string arrivent en texte : fromString les convertit en nombres.
+routeRegistry.get(
+    "/journeys/{id}/steps",
+    validated(
+        {
+            params: v.object({ id: v.integer({ min: 1, fromString: true }) }),
+            query: v.object({
+                limit: v.withDefault(v.integer({ min: 1, fromString: true }), 20),
+                offset: v.withDefault(v.integer({ min: 0, fromString: true }), 0),
+            }),
+        },
+        (context, { params, query }) => ({ body: { journeyId: params.id, ...query } })
+    )
+).name("journeys.steps");
+```
+
+| Validateur | Options |
+|---|---|
+| `v.string()` | `minLength`, `maxLength` (en caractères), `pattern` |
+| `v.integer()`, `v.number()` | `min`, `max` (inclus), `sign: "positive"` ou `"negative"` (strict), `fromString` |
+| `v.boolean()` | `fromString` (`"true"` et `"false"`) |
+| `v.oneOf([...])` | les valeurs autorisées ; le type produit est leur union |
+| `v.array(élément)` | `minLength`, `maxLength` (en éléments) |
+| `v.object({ ... })` | les champs, obligatoires par défaut |
+| `v.optional(x)`, `v.withDefault(x, valeur)`, `v.nullable(x)` | champ facultatif, valeur par défaut, `null` accepté |
+
+`v.validate(schéma, valeur)` vérifie une valeur hors d'une requête et renvoie `{ ok: true, value }` ou
+`{ ok: false, issues }`.
+
+Une requête invalide reçoit une réponse 422, et le contrôleur n'est pas appelé. Toutes les erreurs
+sont renvoyées ensemble, et chacune nomme son champ, préfixé par la partie de la requête :
+
+```json
+{
+    "error": {
+        "code": "VALIDATION_FAILED",
+        "message": "Les données envoyées sont invalides.",
+        "details": [
+            { "field": "body.title", "message": "doit contenir au moins 1 caractère" },
+            { "field": "body.tags[2]", "message": "doit être une chaîne de caractères" }
+        ]
+    }
+}
+```
+
+### Règles
+
+- **Nettoyage** : `v.object` renvoie un nouvel objet qui ne contient que les clés déclarées, à chaque
+  niveau. Un client ne peut donc pas glisser un rôle ou un identifiant d'auteur dans le corps.
+- Pour un même champ, seule la première règle non respectée est signalée. Les messages ne recopient
+  jamais la valeur reçue, qui peut être un mot de passe.
+- `null` n'est pas une absence : un champ `optional` qui vaut `null` est refusé, sauf avec
+  `v.optional(v.nullable(...))`.
+- Les longueurs se comptent en caractères, comme `varchar(n)` dans PostgreSQL (un emoji compte pour un).
+  La longueur est vérifiée avant `pattern`, qui ne s'exécute donc jamais sur une chaîne trop longue.
+- `fromString` n'accepte que l'écriture exacte d'un nombre (`"20"`, `"-1.5"`) : `" 20"`, `"1e3"` ou
+  `"0x10"` sont refusés.
+- Une option incohérente (`min` supérieur à `max`, liste vide, valeur par défaut invalide, `pattern` avec
+  le drapeau `g` ou `y`) lève une erreur dès la déclaration du schéma, donc au démarrage.
+
+### Limites
+
+- Une taille de page trop grande doit être ramenée au maximum, et non refusée (§ 3.4 du sujet) : ne pas
+  mettre de `max` sur `limit`, mais écrire `Math.min(query.limit, MAX)` dans le contrôleur.
+- Les règles qui demandent la base (courriel déjà pris, position au-delà du nombre d'étapes) restent dans
+  le contrôleur. `validationErrorResponse(issues)` y produit la même réponse 422.
+- Le corps 422 suit le format `{ error: { code, message, details } }` proposé pour le format d'erreur
+  unique. Les autres erreurs du framework (`{ error: "Not Found" }`…) ne l'utilisent pas encore.
+
 ## Authentification et mots de passe
 
 Le framework fournit le hachage des mots de passe (`bcryptjs`), les jetons signés (`jsonwebtoken`) et
@@ -237,8 +334,9 @@ const tokens = createTokenService(config.jwt); // lève une erreur qui nomme JWT
 const passwordHash = await passwords.hash(password);
 
 // Connexion : findUserByEmail (code de l'application) renvoie undefined pour un courriel inconnu.
-const login: Controller = async ({ body }) => {
-    const { email, password } = validateLogin(body);
+const loginInput = v.object({ email: v.string({ maxLength: 254 }), password: v.string() });
+
+const login = validated({ body: loginInput }, async (_context, { body: { email, password } }) => {
     const user = await findUserByEmail(email);
 
     // Même réponse, et même durée, pour un compte inexistant et pour un mauvais mot de passe.
@@ -247,7 +345,7 @@ const login: Controller = async ({ body }) => {
     }
 
     return { body: { token: tokens.sign({ userId: String(user.id), role: user.role }) } };
-};
+});
 
 // Routes protégées : 401 sans jeton valide, 403 si le rôle ne suffit pas.
 const auth = createAuthMiddleware(tokens);

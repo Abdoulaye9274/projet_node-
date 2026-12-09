@@ -23,6 +23,44 @@ export function findHeader(
     return entry?.[1];
 }
 
+export function updateHeader(
+    headers: Record<string, string>,
+    name: string,
+    value: string
+): void {
+    // Les noms d'en-têtes HTTP ignorent la casse : on remplace l'entrée
+    // existante au lieu d'en créer une seconde avec une autre casse.
+    const existingName = Object.keys(headers).find(
+        (headerName) => headerName.toLowerCase() === name.toLowerCase()
+    );
+
+    headers[existingName ?? name] = value;
+}
+
+export function mergeVary(
+    headers: Record<string, string>,
+    headerName: string
+): void {
+    // Vary liste les en-têtes de requête dont dépend la réponse, pour les caches.
+    // On ajoute le nom sans écraser ceux déjà présents (Accept-Encoding, Origin…).
+    const existing = findHeader(headers, "Vary");
+
+    if (existing === "*") {
+        return;
+    }
+
+    const values = (existing ?? "")
+        .split(",")
+        .map((value) => value.trim())
+        .filter((value) => value.length > 0);
+
+    if (!values.some((value) => value.toLowerCase() === headerName.toLowerCase())) {
+        values.push(headerName);
+    }
+
+    updateHeader(headers, "Vary", values.join(", "));
+}
+
 export function serializeResponseBody(
     body: unknown,
     contentType: string | undefined

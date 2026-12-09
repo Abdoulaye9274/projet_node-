@@ -5,7 +5,9 @@ import {
 } from "node:zlib";
 import {
     findHeader,
+    mergeVary,
     serializeResponseBody,
+    updateHeader,
 } from "./http-response.ts";
 import { createErrorResponse } from "./http-error.ts";
 import type { Middleware } from "./router.ts";
@@ -266,37 +268,6 @@ function isCompressible(contentType: string): boolean {
     );
 }
 
-function updateHeader(
-    headers: Record<string, string>,
-    name: string,
-    value: string
-): void {
-    const existingName = Object.keys(headers).find(
-        (headerName) => headerName.toLowerCase() === name.toLowerCase()
-    );
-
-    headers[existingName ?? name] = value;
-}
-
-function mergeVary(headers: Record<string, string>): void {
-    const existing = findHeader(headers, "Vary");
-
-    if (existing === "*") {
-        return;
-    }
-
-    const values = (existing ?? "")
-        .split(",")
-        .map((value) => value.trim())
-        .filter((value) => value.length > 0);
-
-    if (!values.some((value) => value.toLowerCase() === "accept-encoding")) {
-        values.push("Accept-Encoding");
-    }
-
-    updateHeader(headers, "Vary", values.join(", "));
-}
-
 function compress(
     body: Uint8Array,
     encoding: ContentEncoding
@@ -345,7 +316,7 @@ export function createCompressionMiddleware(
         }
 
         const headers = { ...(response.headers ?? {}) };
-        mergeVary(headers);
+        mergeVary(headers, "Accept-Encoding");
 
         if (
             response.status === 204 ||

@@ -49,6 +49,9 @@ const DEFAULT_SECURITY_HEADERS: Record<string, string> = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "strict-origin-when-cross-origin",
+    // L'API ne renvoie aucune page : rien ne doit s'exécuter ni se charger depuis ses
+    // réponses, pas même un fichier téléversé (un SVG par exemple) ouvert directement.
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
 };
 
 function readString(

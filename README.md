@@ -178,12 +178,22 @@ l'insertion de plusieurs lignes en une requête, les calculs dans `SET` (`positi
 et les sous-requêtes (en dehors du total).
 ## Contrat HTTP
 
-Le framework expose `routeRegistry`, `RequestContext`, `Controller` et `HttpResponse`
-depuis `@projet/framework`. Une route reçoit un `RequestContext` et retourne une
-`HttpResponse` contenant un corps, avec statut 200 par défaut. Les réponses sont
-sérialisées en JSON par défaut; un `Content-Type` explicite permet d'envoyer du texte
-ou des octets. Les corps de requête JSON sont analysés avant l'appel du contrôleur et
-un JSON invalide produit une réponse 400.
+Le framework expose `createKernel`, `routeRegistry`, `RequestContext`, `Controller`,
+`HttpResponse` et `HttpError` depuis `@projet/framework`. Le kernel charge la
+configuration une fois, ouvre la base si `DATABASE_URL` est définie, enregistre les
+routes puis démarre le serveur. Son arrêt attend la fin des requêtes en cours avant de
+fermer la base.
+
+Une route reçoit un `RequestContext` et retourne une `HttpResponse`, avec statut 200
+par défaut. Les réponses sont sérialisées en JSON par défaut; un `Content-Type`
+explicite permet d'envoyer du texte, des octets ou un flux `Readable`. Les erreurs
+HTTP partagent la forme `{ error: { code, message, details? } }`; un contrôleur peut
+lever `new HttpError(status, code, message, details)`.
+
+Les routes simples déclarées sur `/users` sont aussi accessibles sur
+`/<API_DEFAULT_VERSION>/users`, et `urlFor` génère ce chemin versionné. Les corps de
+requête JSON sont analysés avant l'appel du contrôleur et un JSON invalide produit une
+réponse 400.
 
 ## Routes nommées et groupes
 
@@ -214,8 +224,8 @@ Les middlewares globaux s'ajoutent avec `routeRegistry.use(...)`. Le framework f
 `createRateLimiter`, `createLoggerMiddleware` et `createCompressionMiddleware`.
 Le rate limiter expose `.clear()` pour arrêter ses timers et isoler les tests.
 
-La limite de taille du corps HTTP entrant reste à implémenter; elle est distincte de
-la taille maximale des fichiers téléversés configurée par `loadConfig()`.
+La taille du corps HTTP entrant peut être limitée avec `HTTP_MAX_BODY_SIZE_BYTES`.
+Cette limite est distincte de la taille maximale des fichiers téléversés.
 
 ## Validation
 
@@ -225,7 +235,7 @@ construit un contrôleur qui vérifie la requête avant d'appeler le sien. Ce co
 déjà vérifiées, avec leur type : aucune conversion à écrire.
 
 ```ts
-import { routeRegistry, v, validated, type Infer } from "@projet/framework";
+import { HttpError, routeRegistry, v, validated, type Infer } from "@projet/framework";
 
 const journeyInput = v.object({
     title: v.string({ minLength: 1, maxLength: 120 }),
@@ -311,8 +321,8 @@ sont renvoyées ensemble, et chacune nomme son champ, préfixé par la partie de
   mettre de `max` sur `limit`, mais écrire `Math.min(query.limit, MAX)` dans le contrôleur.
 - Les règles qui demandent la base (courriel déjà pris, position au-delà du nombre d'étapes) restent dans
   le contrôleur. `validationErrorResponse(issues)` y produit la même réponse 422.
-- Le corps 422 suit le format `{ error: { code, message, details } }` proposé pour le format d'erreur
-  unique. Les autres erreurs du framework (`{ error: "Not Found" }`…) ne l'utilisent pas encore.
+- Le corps 422, les erreurs du kernel et celles des middlewares d'authentification suivent le même
+  format `{ error: { code, message, details? } }`.
 
 ## Authentification et mots de passe
 
@@ -341,7 +351,7 @@ const login = validated({ body: loginInput }, async (_context, { body: { email, 
 
     // Même réponse, et même durée, pour un compte inexistant et pour un mauvais mot de passe.
     if (!(await passwords.verify(password, user?.passwordHash)) || user === undefined) {
-        return { status: 401, body: { error: "Unauthorized" } };
+        throw new HttpError(401, "UNAUTHORIZED", "Unauthorized");
     }
 
     return { body: { token: tokens.sign({ userId: String(user.id), role: user.role }) } };

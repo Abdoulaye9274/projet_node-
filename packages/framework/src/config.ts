@@ -1,3 +1,8 @@
+import {
+    parseDatabaseConfig,
+    type DatabaseConfig,
+} from "./orm/database-config.ts";
+
 export type FrameworkConfig = {
     // Cette structure représente la configuration finale du framework.
     // Le reste du code reçoit des valeurs déjà typées et validées.
@@ -5,9 +10,7 @@ export type FrameworkConfig = {
         host: string;
         port: number;
     };
-    database: {
-        connectionString?: string;
-    };
+    database: DatabaseConfig | undefined;
     jwt: {
         secret?: string;
         expiresIn: string;
@@ -219,31 +222,6 @@ function readSecurityHeaders(
     return headers;
 }
 
-function readDatabaseUrl(env: NodeJS.ProcessEnv): string | undefined {
-    // PostgreSQL n'est pas connecté ici: cette fonction vérifie
-    // seulement que DATABASE_URL possède le format attendu.
-    const value = readString(env, "DATABASE_URL");
-
-    if (value === undefined) {
-        return undefined;
-    }
-
-    try {
-        const parsed = new URL(value);
-
-        if (
-            parsed.protocol !== "postgres:" &&
-            parsed.protocol !== "postgresql:"
-        ) {
-            throw new Error();
-        }
-    } catch {
-        throw new Error("DATABASE_URL doit être une URL PostgreSQL valide");
-    }
-
-    return value;
-}
-
 export function loadConfig(
     env: NodeJS.ProcessEnv = process.env
 ): FrameworkConfig {
@@ -285,7 +263,9 @@ export function loadConfig(
     }
 
     const defaultVersion = readString(env, "API_DEFAULT_VERSION", "v1");
-    const databaseUrl = readDatabaseUrl(env);
+    // Le parseur de base reste l'unique endroit qui valide ses paramètres.
+    const database =
+        env.DATABASE_URL === undefined ? undefined : parseDatabaseConfig(env);
     const maxHttpBodyBytesValue = env.HTTP_MAX_BODY_SIZE_BYTES;
     // Une limite HTTP absente signifie que aucune limite supplémentaire
     // n'est appliquée par cette configuration.
@@ -308,11 +288,7 @@ export function loadConfig(
             host: readString(env, "SERVER_HOST", "127.0.0.1") ?? "127.0.0.1",
             port: readInteger(env, "SERVER_PORT", 3000, 0, 65535),
         },
-        database: {
-            ...(databaseUrl === undefined
-                ? {}
-                : { connectionString: databaseUrl }),
-        },
+        database,
         jwt: {
             ...(jwtSecret === undefined ? {} : { secret: jwtSecret }),
             expiresIn: jwtExpiresIn,

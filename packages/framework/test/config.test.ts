@@ -32,6 +32,8 @@ describe("Configuration du framework", () => {
             database: {
                 connectionString:
                     "postgresql://user:pass@localhost:5432/travel",
+                poolMax: 10,
+                connectionTimeoutMs: 5000,
             },
             jwt: { secret: "a-test-secret", expiresIn: "2h" },
             passwordHash: { saltRounds: 12 },
@@ -59,7 +61,7 @@ describe("Configuration du framework", () => {
         const config = loadConfig({});
 
         expect(config.jwt.secret).toBeUndefined();
-        expect(config.database.connectionString).toBeUndefined();
+        expect(config.database).toBeUndefined();
         expect(config.http.maxBodyBytes).toBeUndefined();
         expect(config.server.port).toBe(3000);
     });

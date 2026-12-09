@@ -86,7 +86,10 @@ describe("Kernel : en-têtes de sécurité et CORS", () => {
 
             expect(response.status).toBe(500);
             expect(await response.json()).toEqual({
-                error: "Internal Server Error",
+                error: {
+                    code: "INTERNAL_SERVER_ERROR",
+                    message: "Internal Server Error",
+                },
             });
             expectDefaultSecurityHeaders(response);
         });

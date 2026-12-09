@@ -76,7 +76,7 @@ describe("Middleware d'authentification", () => {
         expect(response).toEqual({
             status: 401,
             headers: { "WWW-Authenticate": "Bearer" },
-            body: { error: "Unauthorized" },
+            body: { error: { code: "UNAUTHORIZED", message: "Unauthorized" } },
         });
         expect(handler).not.toHaveBeenCalled();
     });
@@ -92,7 +92,10 @@ describe("Middleware de rôle", () => {
             handler,
         );
 
-        expect(response).toEqual({ status: 403, body: { error: "Forbidden" } });
+        expect(response).toEqual({
+            status: 403,
+            body: { error: { code: "FORBIDDEN", message: "Forbidden" } },
+        });
         expect(handler).not.toHaveBeenCalled();
     });
 

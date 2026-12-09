@@ -12,10 +12,13 @@ import {
 import { runMiddlewareChain } from "./middleware-chain.ts";
 import { loadConfig } from "./config.ts";
 import { routeRegistry } from "./router.ts";
+import { createCorsMiddleware } from "./security/cors.ts";
+import { createSecurityHeadersMiddleware } from "./security/security-headers.ts";
 import type { FrameworkConfig } from "./config.ts";
 import type {
     Controller,
     HttpResponse,
+    Middleware,
     RequestContext,
 } from "./router.ts";
 
@@ -170,7 +173,10 @@ function sendHttpResponse(
     response.end(body);
 }
 
-function sendInternalServerError(response: ServerResponse): void {
+function sendInternalServerError(
+    response: ServerResponse,
+    securityHeaders: Record<string, string>
+): void {
     // Si les en-têtes ont déjà été envoyés, on ferme la connexion au lieu
     // d'essayer d'écrire une seconde réponse HTTP.
     if (response.headersSent) {
@@ -180,13 +186,33 @@ function sendInternalServerError(response: ServerResponse): void {
 
     response.statusCode = 500;
     response.setHeader("Content-Type", "application/json; charset=utf-8");
+
+    // Cette réponse ne passe pas par la chaîne : les en-têtes de sécurité
+    // sont ajoutés ici pour qu'aucune réponse n'en soit privée.
+    for (const [name, value] of Object.entries(securityHeaders)) {
+        response.setHeader(name, value);
+    }
+
     response.end(JSON.stringify({ error: "Internal Server Error" }));
+}
+
+function createFrameworkMiddlewares(config: FrameworkConfig): Middleware[] {
+    // Middlewares appliqués par le kernel à toutes les requêtes, avant ceux de
+    // l'application. Les en-têtes de sécurité viennent en premier pour atteindre
+    // aussi les réponses du CORS (403, préflight). Le CORS passe avant le rate
+    // limiter et l'authentification : leurs réponses 429 et 401 restent lisibles
+    // par le navigateur, et un préflight ne compte pas dans la limite de débit.
+    return [
+        createSecurityHeadersMiddleware(config.securityHeaders),
+        createCorsMiddleware(config.cors),
+    ];
 }
 
 async function handleRequest(
     request: IncomingMessage,
     response: ServerResponse,
-    config: FrameworkConfig
+    config: FrameworkConfig,
+    frameworkMiddlewares: Middleware[]
 ): Promise<void> {
     const method = request.method;
     const url = request.url;
@@ -194,6 +220,7 @@ async function handleRequest(
     if (method === undefined || url === undefined) {
         sendHttpResponse(response, {
             status: 400,
+            headers: { ...config.securityHeaders },
             body: { error: "Bad Request" },
         });
         return;
@@ -250,10 +277,14 @@ async function handleRequest(
         throw new Error("Résultat de résolution de route invalide");
     }
 
-    const middlewares =
-        result.route === undefined
+    // Un préflight OPTIONS ne correspond à aucune route (405) : il ne traverse
+    // que les middlewares globaux, où le CORS du framework lui répond.
+    const middlewares = [
+        ...frameworkMiddlewares,
+        ...(result.route === undefined
             ? routeRegistry.getGlobalMiddlewares()
-            : routeRegistry.middlewareFor(result.route);
+            : routeRegistry.middlewareFor(result.route)),
+    ];
     // La chaîne passe toujours dans runMiddlewareChain; le kernel reste
     // responsable du seul envoi final au client.
     const httpResponse = await runMiddlewareChain(
@@ -295,13 +326,20 @@ async function handleRequest(
 export function startServer(port: number, host?: string): Promise<Server> {
     const config = loadConfig();
     const listenHost = host ?? config.server.host;
+    // Créés une seule fois au démarrage, et non à chaque requête.
+    const frameworkMiddlewares = createFrameworkMiddlewares(config);
 
     return new Promise((resolve, reject) => {
         const server = createServer((request, response) => {
-            void handleRequest(request, response, config).catch((error: unknown) => {
+            void handleRequest(
+                request,
+                response,
+                config,
+                frameworkMiddlewares
+            ).catch((error: unknown) => {
                 // Les détails restent dans les logs; le client reçoit une erreur générique.
                 console.error(error);
-                sendInternalServerError(response);
+                sendInternalServerError(response, config.securityHeaders);
             });
         });
 

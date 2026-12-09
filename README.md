@@ -390,3 +390,60 @@ const me: Controller = ({ auth }) => ({ body: { userId: auth?.userId, role: auth
   middlewares précèdent un contrôleur, qui doit donc traiter le cas `undefined`.
 - Aucune liste de révocation : se déconnecter consiste à oublier le jeton côté client, et
   l'expiration reste la protection (§ 3.1 du sujet).
+
+## En-têtes de sécurité et CORS
+
+Le kernel applique les deux automatiquement à partir de `loadConfig()` : l'application n'a rien à
+enregistrer. Il place deux middlewares (`packages/framework/src/security/`) en tête de la chaîne,
+avant les middlewares globaux de l'application, dans cet ordre :
+
+1. `createSecurityHeadersMiddleware(config.securityHeaders)` ajoute les en-têtes de sécurité à la
+   réponse. Il est le plus externe : les réponses 403 et 204 du CORS, les 404, 405, 413 et 429 les
+   reçoivent aussi. La réponse 500 de secours, envoyée hors de la chaîne après une exception, les
+   reçoit directement du kernel.
+2. `createCorsMiddleware(config.cors)` traite l'en-tête `Origin` envoyé par le navigateur.
+
+| Variable | Rôle | Par défaut |
+|---|---|---|
+| `CORS_ENABLED` | active le CORS (`true` ou `false`) | `false` |
+| `CORS_ORIGINS` | origines autorisées, séparées par des virgules, ou `*` | aucune, exigée si `CORS_ENABLED=true` |
+| `SECURITY_HEADERS` | objet JSON qui remplace la liste par défaut ; `{}` n'en ajoute aucun | voir ci-dessous |
+
+En-têtes de sécurité par défaut :
+
+| En-tête | Valeur | Effet |
+|---|---|---|
+| `X-Content-Type-Options` | `nosniff` | le navigateur respecte le `Content-Type` sans deviner le format |
+| `X-Frame-Options` | `DENY` | aucune page ne peut afficher l'API dans un cadre |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | une autre origine ne reçoit pas le chemin complet de la page d'origine |
+| `Content-Security-Policy` | `default-src 'none'; frame-ancestors 'none'` | une réponse ouverte directement, par exemple un SVG téléversé, n'exécute aucun script et ne charge rien |
+
+Un en-tête que la réponse définit déjà, quelle que soit sa casse, est conservé : une route peut
+choisir sa propre valeur.
+
+### Comportement du CORS
+
+- CORS inactif : aucun en-tête CORS n'est ajouté, et le navigateur bloque les appels venant d'une
+  autre origine. Un préflight reçoit le 405 du routeur.
+- Requête sans `Origin` (curl, autre serveur, `GET` de même origine) : rien n'est vérifié.
+- `Origin` hors de la liste : réponse 403 `{ "error": "Forbidden" }`, sans appeler la suite de la
+  chaîne. C'est vrai aussi pour un `POST` de même origine, que le navigateur envoie avec `Origin` :
+  l'origine du front doit figurer dans la liste.
+- Préflight d'une origine autorisée (`OPTIONS` avec `Access-Control-Request-Method`) : 204 avec
+  `Access-Control-Allow-Origin`, `Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE`,
+  `Access-Control-Allow-Headers: Authorization, Content-Type` et `Access-Control-Max-Age: 600`.
+  Le préflight est traité avant le routeur, qui répondrait sinon 405.
+- Autre requête d'une origine autorisée : la réponse reçoit `Access-Control-Allow-Origin` et
+  `Access-Control-Expose-Headers: Retry-After`, pour que le front puisse lire le délai d'un 429.
+- `Vary: Origin` est ajouté à chaque réponse, sauf avec `*` où la réponse ne dépend pas de l'origine.
+- Aucun `Access-Control-Allow-Credentials` : le jeton passe dans l'en-tête `Authorization`, pas
+  dans un cookie.
+
+### Limites
+
+- Le préflight et le refus d'une origine sont produits avant les middlewares de l'application :
+  ils ne sont ni journalisés par `createLoggerMiddleware`, ni comptés par le rate limiter.
+- La réponse 500 de secours ne reçoit pas d'en-têtes CORS : le navigateur la signale comme une
+  erreur CORS. Une gestion centralisée des erreurs placée dans la chaîne lèverait cette limite.
+- Méthodes, en-têtes autorisés et durée du préflight sont des constantes du framework, pas des
+  variables d'environnement.

@@ -6,6 +6,7 @@ import {
 } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { isMultipartFormData } from "./files/multipart.ts";
 import {
     findHeader,
     isJsonContentType,
@@ -141,6 +142,14 @@ function readRequestBuffer(
     });
 }
 
+function isClientGone(error: unknown): boolean {
+    return (
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "ERR_STREAM_PREMATURE_CLOSE"
+    );
+}
+
 async function sendHttpResponse(
     response: ServerResponse,
     httpResponse: HttpResponse
@@ -181,7 +190,16 @@ async function sendHttpResponse(
     }
 
     if (body instanceof Readable) {
-        await pipeline(body, response);
+        try {
+            await pipeline(body, response);
+        } catch (error) {
+            // Le client qui part en cours de téléchargement n'est pas une erreur du
+            // serveur : pipeline a déjà fermé le fichier et la connexion. Une erreur
+            // de lecture, elle, remonte pour être journalisée.
+            if (!isClientGone(error)) {
+                throw error;
+            }
+        }
     } else {
         response.end(body);
     }
@@ -334,10 +352,17 @@ async function handleRequest(
             try {
                 // La lecture intervient dans la chaîne: les middlewares voient
                 // les réponses 400/413 et peuvent les journaliser ou les limiter.
-                context.body = await readRequestBody(
-                    request,
-                    config.http.maxBodyBytes
-                );
+                if (isMultipartFormData(request.headers["content-type"])) {
+                    // Un formulaire multipart peut contenir des fichiers de plusieurs mégaoctets :
+                    // il n'est pas lu en mémoire, mais laissé en flux au contrôleur, où
+                    // files.upload() l'écrit sur le disque au fil de l'eau et applique ses limites.
+                    context.bodyStream = request;
+                } else {
+                    context.body = await readRequestBody(
+                        request,
+                        config.http.maxBodyBytes
+                    );
+                }
                 return await controller(context);
             } catch (error) {
                 if (error instanceof InvalidJsonBodyError) {

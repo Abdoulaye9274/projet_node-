@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import {
     brotliCompress,
     deflate,
@@ -318,9 +319,12 @@ export function createCompressionMiddleware(
         const headers = { ...(response.headers ?? {}) };
         mergeVary(headers, "Accept-Encoding");
 
+        // Un corps en flux (fichier servi par files.serve) n'est jamais compressé :
+        // il faudrait le lire en entier, ce que le flux sert justement à éviter.
         if (
             response.status === 204 ||
             response.status === 304 ||
+            response.body instanceof Readable ||
             findHeader(headers, "Content-Encoding") !== undefined
         ) {
             return { ...response, headers };

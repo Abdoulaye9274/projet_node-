@@ -126,6 +126,15 @@ export {
     type RequestShape,
     type ValidatedController,
 } from "./validation/request.ts";
+// Fichiers : téléversement en flux vers le disque et service de fichiers. La fabrique reçoit config.uploads.
+export {
+    createFileService,
+    type FileService,
+    type FileServiceOptions,
+} from "./files/file-service.ts";
+export type { FileRule, FileRules, UploadedFile } from "./files/upload.ts";
+export type { ServeOptions } from "./files/serve.ts";
+export type { Size } from "./files/size.ts";
 export type {
     Controller,
     HttpResponse,

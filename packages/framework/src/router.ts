@@ -1,5 +1,6 @@
 import type { IncomingHttpHeaders } from "node:http";
 import type { TokenClaims } from "./auth/tokens.ts";
+import type { UploadedFile } from "./files/upload.ts";
 
 export type HttpResponse = {
     // Le kernel lit ces trois champs et ne demande jamais au contrôleur
@@ -24,6 +25,11 @@ export type RequestContext = {
     apiVersion?: string;
     // Rempli par createAuthMiddleware quand le jeton est valide : qui appelle, et avec quel rôle.
     auth?: TokenClaims;
+    // Corps d'une requête multipart/form-data, que le kernel ne lit pas en mémoire : files.upload()
+    // le lit en flux et écrit les fichiers sur le disque au fil de l'eau. `body` reste alors vide.
+    bodyStream?: AsyncIterable<Uint8Array>;
+    // Rempli par files.upload() : les fichiers reçus, par nom de champ du formulaire.
+    files?: Readonly<Record<string, UploadedFile>>;
 };
 
 export type Controller = (

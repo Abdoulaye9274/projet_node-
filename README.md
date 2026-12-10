@@ -224,8 +224,9 @@ Les middlewares globaux s'ajoutent avec `routeRegistry.use(...)`. Le framework f
 `createRateLimiter`, `createLoggerMiddleware` et `createCompressionMiddleware`.
 Le rate limiter expose `.clear()` pour arrêter ses timers et isoler les tests.
 
-La taille du corps HTTP entrant peut être limitée avec `HTTP_MAX_BODY_SIZE_BYTES`.
-Cette limite est distincte de la taille maximale des fichiers téléversés.
+`HTTP_MAX_BODY_SIZE_BYTES` limite la taille des corps lus en mémoire (réponse 413). Un
+formulaire `multipart/form-data` n'y est pas soumis : il est lu en flux, avec les limites des
+fichiers téléversés (voir « Téléversement et service de fichiers »).
 
 ## Validation
 
@@ -457,3 +458,168 @@ choisir sa propre valeur.
   erreur CORS. Une gestion centralisée des erreurs placée dans la chaîne lèverait cette limite.
 - Méthodes, en-têtes autorisés et durée du préflight sont des constantes du framework, pas des
   variables d'environnement.
+
+## Téléversement et service de fichiers
+
+Le framework reçoit des fichiers envoyés en `multipart/form-data` et les rend ensuite par une de ses
+routes. Le code est dans `packages/framework/src/files/`. `createFileService(config.uploads)` renvoie
+trois outils :
+
+- `files.upload(règles, contrôleur)` enveloppe le contrôleur d'une route qui reçoit des fichiers ;
+- `files.serve(options)` est le contrôleur d'une route `{path...}` qui envoie un fichier en flux ;
+- `files.remove(nom, répertoire?)` supprime un fichier, par exemple l'ancien avatar.
+
+```ts
+import { createFileService, loadConfig, routeRegistry, v, validated } from "@projet/framework";
+
+const config = loadConfig();
+const files = createFileService(config.uploads);
+const AVATARS = "/var/lib/carnet/avatars";
+
+// Profil : nouveau nom affiché, et nouvel avatar facultatif.
+routeRegistry
+    .put(
+        "/me",
+        files.upload(
+            {
+                avatar: {
+                    directory: AVATARS,
+                    maxSize: "2M",
+                    types: ["image/jpeg", "image/png"],
+                    optional: true,
+                },
+            },
+            validated(
+                { body: v.object({ displayName: v.string({ minLength: 1, maxLength: 80 }) }) },
+                async (context, { body }) => {
+                    const avatar = context.files?.avatar; // UploadedFile | undefined
+
+                    // … enregistrer body.displayName et avatar?.name en base, puis retirer l'ancien
+                    // avatar : await files.remove(ancienNom, AVATARS);
+
+                    return {
+                        body: {
+                            displayName: body.displayName,
+                            avatarUrl:
+                                avatar === undefined
+                                    ? null
+                                    : routeRegistry.urlFor("avatars.show", { path: avatar.name }),
+                        },
+                    };
+                }
+            )
+        )
+    )
+    .name("me.update");
+
+// Les avatars sont rendus par une route du framework, en flux.
+routeRegistry.get("/avatars/{path...}", files.serve({ directory: AVATARS })).name("avatars.show");
+```
+
+### Configuration et règles d'une route
+
+La configuration donne les valeurs par défaut, et aussi les plafonds : une route peut resserrer la
+taille et les types, jamais les élargir. `createFileService` revérifie ces valeurs à sa création.
+
+| Variable | Rôle | Par défaut |
+|---|---|---|
+| `UPLOAD_DIRECTORY` | répertoire des fichiers, absolu ou relatif au dossier de lancement | `uploads` |
+| `UPLOAD_MAX_SIZE_BYTES` | taille maximale d'un fichier, en octets | `10485760` (10 Mio) |
+| `UPLOAD_ALLOWED_TYPES` | types MIME acceptés, séparés par des virgules | `image/jpeg,image/png` |
+
+Types que le framework sait reconnaître à leur contenu, seuls possibles dans `UPLOAD_ALLOWED_TYPES` :
+`image/jpeg` (`.jpg`, `.jpeg`), `image/png`, `image/gif`, `image/webp` et `application/pdf`.
+
+Chaque champ de fichier d'une route se décrit par une règle, dont toutes les options sont facultatives :
+
+| Option | Rôle | Par défaut |
+|---|---|---|
+| `directory` | répertoire où écrire le fichier, n'importe où sur le disque ; créé au besoin | `UPLOAD_DIRECTORY` |
+| `maxSize` | taille maximale, au plus `UPLOAD_MAX_SIZE_BYTES` (voir ci-dessous) | `UPLOAD_MAX_SIZE_BYTES` |
+| `types` | types acceptés, choisis parmi `UPLOAD_ALLOWED_TYPES` | `UPLOAD_ALLOWED_TYPES` |
+| `optional` | le fichier peut manquer | `false` |
+
+`maxSize` s'écrit en octets (`2048` ou `"2048"`) ou avec une unité : `K`, `M` ou `G`, suivie ou non
+de `o` (`"500K"`, `"2M"`, `"2Mo"`, `"1 Go"`), sans tenir compte de la casse. Les unités valent 1024,
+1024² et 1024³ octets. Une décimale s'écrit avec un point (`"1.5M"`), et le résultat est arrondi à
+l'octet inférieur. Une unité inconnue comme `"2Mb"` est refusée dès la compilation (type `Size`), une
+écriture que le type laisse passer mais qui reste invalide (`"1e3"`) l'est au démarrage. Les messages
+d'erreur affichent les tailles de la même façon : « dépasse la taille maximale de 2 Mo ».
+
+Une règle incohérente (taille au-delà du plafond, type absent de la configuration, liste vide,
+répertoire vide) lève une erreur dès la déclaration de la route, donc au démarrage.
+
+### Ce que reçoit le contrôleur
+
+- `context.files` : les fichiers reçus, par nom de champ. Chacun donne `name` (le nom généré sur le
+  disque, à enregistrer en base), `path` (chemin absolu), `type` (reconnu d'après le contenu),
+  `size` et `originalName` (le nom donné par le client, à titre indicatif seulement).
+- `context.body` : les champs texte du formulaire, en chaînes. `validated` les vérifie comme un corps
+  JSON ; un nombre ou un booléen se lit avec `fromString`.
+
+Le contrôleur n'est appelé que si tout le corps a été reçu sans erreur. S'il lève une exception ou
+répond avec un statut 400 ou plus (un 422 de `validated`, un conflit…), les fichiers reçus sont
+supprimés : aucune entité ne les référence.
+
+### Réponses d'erreur
+
+Elles suivent le format `{ error: { code, message, details } }` de la validation, et `details` nomme
+le champ en cause (`files.avatar`, `body.title`, `body`).
+
+| Statut | `code` | Cas |
+|---|---|---|
+| 400 | `MALFORMED_MULTIPART` | corps mal formé ou tronqué, `boundary` absente ou invalide |
+| 413 | `PAYLOAD_TOO_LARGE` | fichier trop gros, plus de 100 parties, plus de 1 Mio de champs texte |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | corps qui n'est pas en `multipart/form-data`, contenu d'un type refusé, extension qui ne correspond pas au contenu |
+| 422 | `VALIDATION_FAILED` | fichier obligatoire absent, fichier dans un champ non déclaré, texte dans un champ de fichier, champ envoyé deux fois |
+
+### Sécurité
+
+- **Nom généré** : le fichier est écrit sous `randomUUID()` suivi de l'extension de son type. Le nom
+  envoyé par le client n'entre jamais dans le chemin : `../../etc/passwd.png` est écrit comme les
+  autres, dans le répertoire de la règle. L'ouverture en mode `wx` refuse d'écraser un fichier.
+- **Type lu dans le contenu** : le `Content-Type` et le nom annoncés par le client sont ignorés. Le
+  type est reconnu à la signature des premiers octets (12 au plus), et l'extension du nom d'origine
+  doit lui correspondre : un script renommé en `.png` est refusé.
+- **Taille vérifiée avant l'écriture** : le disque ne reçoit jamais plus que la taille autorisée.
+- **En flux** : le kernel ne lit pas en mémoire un corps `multipart/form-data`. Il le laisse au
+  contrôleur dans `context.bodyStream`, et `files.upload` écrit chaque fichier au fil de sa réception.
+  Seuls les champs texte (1 Mio au plus) et un bloc d'en-têtes (8 Kio au plus) sont gardés en mémoire.
+  `HTTP_MAX_BODY_SIZE_BYTES` ne s'applique donc pas à ces corps : leurs limites sont celles ci-dessus.
+- **Réponse lisible** : après un refus, la suite du corps est lue sans être gardée, pour que le client
+  reçoive le 413 ou le 415 au lieu d'une connexion coupée.
+- **Rien ne reste après un échec** : fichier refusé, corps mal formé, connexion coupée, contrôleur en
+  erreur… les fichiers déjà écrits pour la requête sont supprimés.
+
+### Service de fichiers
+
+`files.serve({ directory?, parameter? })` lit le chemin dans le paramètre `{path...}` de la route
+(`parameter`, `path` par défaut) et sert le fichier du répertoire (`directory`, `UPLOAD_DIRECTORY`
+par défaut). La réponse annonce `Content-Type` (d'après l'extension) et `Content-Length`, et son corps
+est un flux : le kernel l'envoie morceau par morceau avec `pipeline`, sans jamais charger le fichier
+en entier, et le ferme si le client part en cours de route.
+
+Le service refuse de sortir du répertoire :
+
+- **400 `INVALID_PATH`** pour un chemin forgé, avant tout accès au disque : un segment vide ou qui
+  commence par un point (`..`, `.env`), une barre oblique inverse, un octet nul, un encodage invalide.
+  Le chemin est décodé avant d'être vérifié : `..%2F` est refusé comme `../`.
+- **404 `NOT_FOUND`** pour un fichier absent, un dossier, ou un lien symbolique qui mène hors du
+  répertoire : le chemin réel du fichier (`realpath`) doit être dans le chemin réel du répertoire.
+
+Un contrôleur peut lui aussi renvoyer un flux : `body` accepte un `Readable` de Node.js, envoyé en
+`application/octet-stream` sans `Content-Type` explicite. Le middleware de compression laisse ces
+corps tels quels.
+
+### Limites
+
+- Un seul fichier par champ. Plusieurs photos se déclarent en plusieurs champs.
+- Pas de requêtes partielles (`Range`) : un téléchargement interrompu repart du début.
+- Le contrôle d'accès aux fichiers servis revient à l'application : un groupe de routes avec
+  `createAuthMiddleware`, ou un contrôleur qui vérifie les droits avant d'appeler `files.serve`.
+- La signature ne vérifie que le début du fichier : un fichier peut être une image valide et contenir
+  autre chose après. `X-Content-Type-Options: nosniff` et la CSP par défaut empêchent le navigateur
+  d'en exécuter le contenu.
+- Si le processus s'arrête brutalement pendant une réception, le fichier partiel reste sur le disque.
+- Les autres erreurs du framework (`{ error: "Not Found" }`…) n'utilisent pas encore le format
+  `{ error: { code, message, details } }`.

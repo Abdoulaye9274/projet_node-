@@ -1,3 +1,4 @@
+import { createErrorResponse } from "../http-error.ts";
 import { mergeVary, updateHeader } from "../http-response.ts";
 import type { HttpResponse, Middleware } from "../router.ts";
 
@@ -63,7 +64,11 @@ export function createCorsMiddleware(options: CorsOptions): Middleware {
 
         if (!allowsAnyOrigin && !allowedOrigins.has(origin)) {
             return withCorsHeaders(
-                { status: 403, body: { error: "Forbidden" } },
+                createErrorResponse(
+                    403,
+                    "CORS_ORIGIN_NOT_ALLOWED",
+                    "This origin is not allowed to call the API."
+                ),
                 {}
             );
         }

@@ -100,17 +100,15 @@ describe("Service de fichiers", () => {
     });
 
     describe("chemin forgé", () => {
+        // Le contrôleur reçoit le paramètre déjà décodé par le routeur : « %2e%2e%2f » arrive « ../ ».
         const forged = [
             "../secret.txt",
             "carnets/../../secret.txt",
-            "%2e%2e%2fsecret.txt",
-            "..%2Fsecret.txt",
             ".env",
             "carnets/./plage.JPG",
-            "carnets%2F%2Fplage.JPG",
-            "carnets%5C..%5C..%5Csecret.txt",
-            "photo.png%00.txt",
-            "%E0%A4%A",
+            "carnets//plage.JPG",
+            "carnets\\..\\..\\secret.txt",
+            "photo.png\0.txt",
         ];
 
         it.each(forged)("refuse %s avec 400, sans toucher au disque", async (path) => {
@@ -209,6 +207,7 @@ describe("Service de fichiers", () => {
             vi.stubEnv("CORS_ENABLED", undefined);
             vi.stubEnv("SECURITY_HEADERS", undefined);
             routeRegistry.get("/files/{path...}", files().serve()).name("files.show");
+            await writeFile(join(directory, "carnets", "plage bis.JPG"), "jpeg bis");
             const server = await startServer(0);
 
             try {
@@ -221,6 +220,13 @@ describe("Service de fichiers", () => {
                 const response = await fetch(`http://127.0.0.1:${address.port}/files/photo.png`);
                 const forged = await rawGet(address.port, "/files/../secret.txt");
                 const encoded = await rawGet(address.port, "/files/..%2Fsecret.txt");
+                const dots = await rawGet(address.port, "/files/%2e%2e%2fsecret.txt");
+                const backslashes = await rawGet(address.port, "/files/carnets%5C..%5C..%5Csecret.txt");
+                const nul = await rawGet(address.port, "/files/photo.png%00.txt");
+                // Décodé une seule fois : « %252e%252e » devient le nom littéral « %2e%2e », absent.
+                const doubleEncoded = await rawGet(address.port, "/files/%252e%252e%252fsecret.txt");
+                const malformed = await rawGet(address.port, "/files/%E0%A4%A");
+                const spaced = await fetch(`http://127.0.0.1:${address.port}/files/carnets/plage%20bis.JPG`);
 
                 expect(response.status).toBe(200);
                 expect(response.headers.get("content-type")).toBe("image/png");
@@ -229,6 +235,19 @@ describe("Service de fichiers", () => {
                 expect(Buffer.from(await response.arrayBuffer())).toEqual(PNG);
                 expect(forged.status).toBe(400);
                 expect(encoded.status).toBe(400);
+                expect(dots.status).toBe(400);
+                expect(backslashes.status).toBe(400);
+                expect(nul.status).toBe(400);
+                expect(doubleEncoded.status).toBe(404);
+                expect(malformed.status).toBe(400);
+                expect(JSON.parse(malformed.body)).toEqual({
+                    error: {
+                        code: "INVALID_PATH",
+                        message: "The request path contains an invalid percent-encoding.",
+                    },
+                });
+                expect(spaced.status).toBe(200);
+                expect(await spaced.text()).toBe("jpeg bis");
                 expect(forged.body).not.toContain("secret");
             } finally {
                 await stopServer(server);

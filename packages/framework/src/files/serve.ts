@@ -84,16 +84,9 @@ export function createServeController(defaultDirectory: string, options: ServeOp
             throw new Error(`files.serve : la route doit déclarer le paramètre {${parameter}...}`);
         }
 
-        // Le routeur rend le chemin tel qu'il est écrit dans l'URL : « %2e%2e%2f » y est encore encodé.
-        let decodedPath: string;
-
-        try {
-            decodedPath = decodeURIComponent(rawPath);
-        } catch {
-            return invalidPathResponse();
-        }
-
-        const segments = safeSegments(decodedPath);
+        // Le routeur a déjà décodé le paramètre : « %2e%2e%2f » arrive ici sous la forme « ../ ».
+        // Il n'est pas décodé une seconde fois, sinon « %252e » deviendrait « . ».
+        const segments = safeSegments(rawPath);
 
         if (segments === undefined) {
             return invalidPathResponse();

@@ -9,7 +9,8 @@
     "apps/*"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "npm run test -w @projet/framework"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

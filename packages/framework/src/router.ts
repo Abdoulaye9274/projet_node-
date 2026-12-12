@@ -7,7 +7,8 @@ export type HttpResponse = {
     // de manipuler ServerResponse; un corps Readable est aussi envoyé en flux.
     status?: number;
     headers?: Record<string, string>;
-    body: unknown;
+    // Absent (ou statut 204 / 304) : la réponse part sans corps ni Content-Type.
+    body?: unknown;
 };
 
 export type RequestContext = {
@@ -20,7 +21,8 @@ export type RequestContext = {
     query: Record<string, string>;
     headers: IncomingHttpHeaders;
     body: unknown;
-    ip?: string;
+    // Absente si la connexion est déjà fermée quand la requête est traitée.
+    ip?: string | undefined;
     routeName?: string;
     apiVersion?: string;
     // Rempli par createAuthMiddleware quand le jeton est valide : qui appelle, et avec quel rôle.
@@ -59,13 +61,33 @@ export type Route = {
     middleware?: Middleware[];
     apiVersion?: string;
 }
-export type RouteResult = {
-    status: number;
-    route?: Route;
-    params?: Record<string, string>;
-    allowedMethods?: string[];
-    apiVersion?: string;
-}
+/**
+ * Issue d'une résolution. Le statut dit quels champs sont présents : une route et ses
+ * paramètres pour 200, la liste des méthodes du chemin pour 405, rien d'autre pour 400 et 404.
+ * `apiVersion` est renseignée quand le chemin a été trouvé via la version par défaut.
+ */
+export type RouteResult =
+    | {
+          status: 200;
+          route: Route;
+          params: Record<string, string>;
+          allowedMethods?: undefined;
+          apiVersion?: string;
+      }
+    | {
+          status: 405;
+          allowedMethods: string[];
+          route?: undefined;
+          params?: undefined;
+          apiVersion?: string;
+      }
+    | {
+          status: 400 | 404;
+          route?: undefined;
+          params?: undefined;
+          allowedMethods?: undefined;
+          apiVersion?: string;
+      };
 
 /**
  * Chaque nœud représente une étape du chemin d'une route.
@@ -170,13 +192,7 @@ export class RouteRegistry {
         const segments = splitPath(route.path);
         let currentNode = this.root;
 
-        for (let index = 0; index < segments.length; index += 1) {
-            const segment = segments[index];
-
-            if (segment === undefined) {
-                continue;
-            }
-
+        for (const [index, segment] of segments.entries()) {
             // Une route catch-all doit obligatoirement
             // être le dernier segment du chemin.
             if (isCatchAllSegment(segment)) {
@@ -458,11 +474,18 @@ export class RouteRegistry {
         const route = matchingNode.routes.get(normalizedMethod);
 
         if (route !== undefined) {
-            return {
-                status: 200,
-                route,
-                params: extractParams(route.path, path),
-            };
+            try {
+                return {
+                    status: 200,
+                    route,
+                    params: extractParams(route.path, path),
+                };
+            } catch {
+                // Seul decodeURIComponent peut échouer ici : « %E0%A4%A » n'est pas un
+                // encodage valide, la requête est mal formée (400), ce n'est ni une route
+                // absente ni une erreur du serveur.
+                return { status: 400 };
+            }
         }
 
         return {
@@ -658,15 +681,11 @@ function findBestMatch(
     segments: string[],
     index: number
 ): TrieNode | undefined {
-    // Tous les segments ont été parcourus.
-    if (index === segments.length) {
-        return node.routes.size > 0 ? node : undefined;
-    }
-
     const segment = segments[index];
 
+    // Tous les segments ont été parcourus.
     if (segment === undefined) {
-        return undefined;
+        return node.routes.size > 0 ? node : undefined;
     }
 
     // 1. Priorité au segment statique.
@@ -805,15 +824,11 @@ export function matchPath(
         );
     }
 
-    if (routeSegments.length !== pathSegments.length) {
-        return false;
-    }
-
-    for (let index = 0; index < routeSegments.length; index += 1) {
-        const routeSegment = routeSegments[index];
+    for (const [index, routeSegment] of routeSegments.entries()) {
         const pathSegment = pathSegments[index];
 
-        if (routeSegment === undefined || pathSegment === undefined) {
+        // Le chemin demandé a moins de segments que la route.
+        if (pathSegment === undefined) {
             return false;
         }
 
@@ -829,7 +844,7 @@ export function matchPath(
         const extension = getDynamicExtension(routeSegment);
 
         if (extension !== undefined) {
-            if (!matchExtension(routeSegment, pathSegment)) {
+            if (!matchExtension(extension, pathSegment)) {
                 return false;
             }
 
@@ -842,11 +857,15 @@ export function matchPath(
         }
     }
 
-    return true;
+    // Le chemin demandé ne doit pas avoir plus de segments que la route.
+    return routeSegments.length === pathSegments.length;
 }
 
 /**
- * Extrait les paramètres d'une route.
+ * Extrait les paramètres d'une route, décodés (« a%20b » devient « a b »), pour que le
+ * contrôleur reçoive la valeur que `urlFor` a encodée. Le décodage se fait ici une seule
+ * fois : un contrôleur ne doit pas décoder à nouveau (« %252e » deviendrait « . »).
+ * Lève une `URIError` si un paramètre contient un encodage invalide.
  */
 export function extractParams(
     routePath: string,
@@ -857,11 +876,11 @@ export function extractParams(
     const routeSegments = splitPath(routePath);
     const pathSegments = splitPath(requestedPath);
 
-    for (let index = 0; index < routeSegments.length; index += 1) {
-        const routeSegment = routeSegments[index];
+    for (const [index, routeSegment] of routeSegments.entries()) {
         const pathSegment = pathSegments[index];
 
-        if (routeSegment === undefined || pathSegment === undefined) {
+        // Chemin plus court que la route : il n'y a rien à extraire pour ce segment.
+        if (pathSegment === undefined) {
             continue;
         }
 
@@ -870,7 +889,7 @@ export function extractParams(
             const name = routeSegment.slice(1, -4);
             const value = pathSegments.slice(index).join("/");
 
-            params[name] = value;
+            params[name] = decodeURIComponent(value);
             break;
         }
 
@@ -878,7 +897,7 @@ export function extractParams(
         if (isDynamicSegment(routeSegment)) {
             const name = routeSegment.slice(1, -1);
 
-            params[name] = pathSegment;
+            params[name] = decodeURIComponent(pathSegment);
             continue;
         }
 
@@ -893,7 +912,7 @@ export function extractParams(
             const closingIndex = routeSegment.indexOf("}");
             const name = routeSegment.slice(1, closingIndex);
 
-            params[name] = pathSegment.slice(0, -extension.length);
+            params[name] = decodeURIComponent(pathSegment.slice(0, -extension.length));
         }
     }
 
@@ -905,15 +924,9 @@ export function extractParams(
  * suivi d'une extension.
  */
 function matchExtension(
-    routeSegment: string,
+    extension: string,
     pathSegment: string
 ): boolean {
-    const extension = getDynamicExtension(routeSegment);
-
-    if (extension === undefined) {
-        return false;
-    }
-
     if (!pathSegment.endsWith(extension)) {
         return false;
     }

@@ -37,12 +37,18 @@ export type FrameworkConfig = {
         minimumSizeBytes: number;
     };
     http: {
-        maxBodyBytes?: number;
+        maxBodyBytes: number;
+    };
+    // Délai laissé aux requêtes en cours à l'arrêt, avant de couper les connexions restantes.
+    shutdown: {
+        timeoutMs: number;
     };
     api: {
         defaultVersion: string;
     };
 };
+
+const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
 
 const DEFAULT_SECURITY_HEADERS: Record<string, string> = {
     // Valeurs sûres utilisées uniquement quand SECURITY_HEADERS n'est pas fourni.
@@ -54,6 +60,10 @@ const DEFAULT_SECURITY_HEADERS: Record<string, string> = {
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
 };
 
+// Avec une valeur par défaut, le résultat est toujours une chaîne : l'appelant n'a pas à
+// traiter un undefined qui ne peut pas arriver.
+function readString(env: NodeJS.ProcessEnv, name: string): string | undefined;
+function readString(env: NodeJS.ProcessEnv, name: string, defaultValue: string): string;
 function readString(
     env: NodeJS.ProcessEnv,
     name: string,
@@ -239,7 +249,7 @@ export function loadConfig(
     const jwtSecret = readString(env, "JWT_SECRET");
     const jwtExpiresIn = readString(env, "JWT_EXPIRES_IN", "1h");
 
-    if (jwtExpiresIn === undefined || !/^[1-9]\d*(s|m|h|d)$/.test(jwtExpiresIn)) {
+    if (!/^[1-9]\d*(s|m|h|d)$/.test(jwtExpiresIn)) {
         throw new Error("JWT_EXPIRES_IN doit être une durée comme 15m ou 1h");
     }
 
@@ -248,11 +258,11 @@ export function loadConfig(
         "UPLOAD_ALLOWED_TYPES",
         "image/jpeg,image/png"
     );
-    const allowedUploadTypes =
-        uploadTypesValue?.split(",").map((type) => type.trim()) ?? [];
+    const allowedUploadTypes = uploadTypesValue
+        .split(",")
+        .map((type) => type.trim());
 
     if (
-        allowedUploadTypes.length === 0 ||
         allowedUploadTypes.some(
             (type) => !/^[A-Za-z0-9.+-]+\/[A-Za-z0-9.+-]+$/.test(type)
         )
@@ -266,26 +276,22 @@ export function loadConfig(
     // Le parseur de base reste l'unique endroit qui valide ses paramètres.
     const database =
         env.DATABASE_URL === undefined ? undefined : parseDatabaseConfig(env);
-    const maxHttpBodyBytesValue = env.HTTP_MAX_BODY_SIZE_BYTES;
-    // Une limite HTTP absente signifie que aucune limite supplémentaire
-    // n'est appliquée par cette configuration.
-    const maxHttpBodyBytes =
-        maxHttpBodyBytesValue === undefined
-            ? undefined
-            : readInteger(
-                env,
-                "HTTP_MAX_BODY_SIZE_BYTES",
-                1,
-                1
-            );
+    // Sans limite, un client pourrait envoyer un corps JSON de plusieurs gigaoctets que le
+    // serveur garderait en mémoire : 1 Mio par défaut, largement assez pour une API JSON.
+    const maxHttpBodyBytes = readInteger(
+        env,
+        "HTTP_MAX_BODY_SIZE_BYTES",
+        DEFAULT_MAX_BODY_BYTES,
+        1
+    );
 
-    if (defaultVersion === undefined || !/^v[1-9]\d*$/.test(defaultVersion)) {
+    if (!/^v[1-9]\d*$/.test(defaultVersion)) {
         throw new Error("API_DEFAULT_VERSION doit être au format v1, v2, etc.");
     }
 
     return {
         server: {
-            host: readString(env, "SERVER_HOST", "127.0.0.1") ?? "127.0.0.1",
+            host: readString(env, "SERVER_HOST", "127.0.0.1"),
             port: readInteger(env, "SERVER_PORT", 3000, 0, 65535),
         },
         database,
@@ -301,8 +307,7 @@ export function loadConfig(
             allowedOrigins,
         },
         uploads: {
-            directory:
-                readString(env, "UPLOAD_DIRECTORY", "uploads") ?? "uploads",
+            directory: readString(env, "UPLOAD_DIRECTORY", "uploads"),
             maxSizeBytes: readInteger(
                 env,
                 "UPLOAD_MAX_SIZE_BYTES",
@@ -331,10 +336,19 @@ export function loadConfig(
                 0
             ),
         },
-        http:
-            maxHttpBodyBytes === undefined
-                ? {}
-                : { maxBodyBytes: maxHttpBodyBytes },
+        http: {
+            maxBodyBytes: maxHttpBodyBytes,
+        },
+        shutdown: {
+            timeoutMs: readInteger(
+                env,
+                "SHUTDOWN_TIMEOUT_MS",
+                // Sous les 10 secondes que Docker laisse avant SIGKILL : la base a le temps de se fermer.
+                5_000,
+                0,
+                2_147_483_647
+            ),
+        },
         api: {
             defaultVersion,
         },

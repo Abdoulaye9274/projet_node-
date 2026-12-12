@@ -1,3 +1,18 @@
+import type { HttpResponse } from "./router.ts";
+
+/**
+ * Une réponse 204 ou 304 n'a jamais de corps (RFC 9110), et un corps absent n'est pas envoyé :
+ * `{ status: 204 }` suffit pour une suppression réussie. Un `null` explicite reste du JSON valide
+ * pour les autres statuts.
+ */
+export function hasNoBody(response: HttpResponse): boolean {
+    return (
+        response.status === 204 ||
+        response.status === 304 ||
+        response.body === undefined
+    );
+}
+
 export function isJsonContentType(contentType: string | undefined): boolean {
     // JSON standard et JSON avec suffixe, par exemple application/vnd.api+json.
     if (contentType === undefined) {

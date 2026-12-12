@@ -167,7 +167,12 @@ describe("CORS", () => {
         expect(response).toEqual({
             status: 403,
             headers: { Vary: "Origin" },
-            body: { error: "Forbidden" },
+            body: {
+                error: {
+                    code: "CORS_ORIGIN_NOT_ALLOWED",
+                    message: "This origin is not allowed to call the API.",
+                },
+            },
         });
         expect(controller).not.toHaveBeenCalled();
     });

@@ -110,6 +110,36 @@ export {
 export { fetchAll, fetchFirst, fetchTotal, run } from "./orm/fetch.ts";
 export { QueryBuilderError, QueryResultError } from "./orm/query-errors.ts";
 
+// Migrations : les types de colonnes sont regroupés sous `column` (`column.text()`…), car leurs noms
+// croiseraient ceux de `defineTable`. Les opérations de schéma n'acceptent aucun SQL écrit par l'appelant.
+export {
+    column,
+    type ColumnDefinition,
+    type LiteralValue,
+    type OnDelete,
+    type ReferenceOptions,
+} from "./migrations/columns.ts";
+export type {
+    ColumnDefinitions,
+    CreateTableOptions,
+    IndexOptions,
+    SchemaEditor,
+    UniqueOptions,
+} from "./migrations/schema-editor.ts";
+export {
+    defineMigration,
+    migrate,
+    migrationStatus,
+    rollback,
+    type MigrateOptions,
+    type Migration,
+    type MigrationState,
+    type MigrationStatus,
+    type RollbackOptions,
+} from "./migrations/migrator.ts";
+export { runMigrationCli, type CliOutput, type MigrationCliOptions } from "./migrations/cli.ts";
+export { MigrationError } from "./migrations/errors.ts";
+
 // Validation. Les validateurs sont regroupés sous `v` (`v.string()`, `v.object()`…) : leurs noms
 // croiseraient sinon ceux du schéma de base de données (`integer`, `boolean`, `nullable`, `withDefault`).
 export * as v from "./validation/validators.ts";

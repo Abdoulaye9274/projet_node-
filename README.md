@@ -176,6 +176,97 @@ sinon deux étapes ont brièvement la même position, et PostgreSQL refuse.
 Non pris en charge, faute de besoin dans l'application : `HAVING`, les jointures `RIGHT` et `FULL`,
 l'insertion de plusieurs lignes en une requête, les calculs dans `SET` (`position = position + 1`)
 et les sous-requêtes (en dehors du total).
+
+## Migrations
+
+Les tables ne sont pas créées à partir des déclarations `defineTable` : celles-ci décrivent des tables
+qui existent déjà. Le schéma de la base est construit par des **migrations**, appliquées dans l'ordre
+et notées dans la table `schema_migrations`. Le principe est celui de Symfony, en plus simple : pas de
+comparaison automatique entre le code et la base, chaque migration est écrite à la main.
+
+### Commandes
+
+Le framework fournit `runMigrationCli(arguments, options)`. L'application l'appelle depuis son propre
+point d'entrée, en lui donnant sa liste de migrations, le dossier où elles sont rangées et sa
+configuration de base. Par exemple :
+
+```ts
+import { fileURLToPath } from "node:url";
+import { loadConfig, runMigrationCli } from "@projet/framework";
+import { migrations } from "./migrations/index.ts";
+
+process.exitCode = await runMigrationCli(process.argv.slice(2), {
+    migrations,
+    directory: fileURLToPath(new URL("./migrations/", import.meta.url)),
+    database: loadConfig().database,
+});
+```
+
+Les arguments reconnus (`DATABASE_URL` est obligatoire, sauf pour `migrate:generate`) :
+
+```text
+migrate                         applique les migrations en attente
+migrate:status                  [x] appliquée, [ ] en attente, [?] absente de la liste
+migrate:rollback [--steps N]    annule la dernière migration (ou les N dernières)
+migrate:generate <description>  crée <dossier>/<date>_<description>.ts et réécrit index.ts
+help                            affiche l'aide
+```
+
+La fonction renvoie le code de sortie (1 en cas d'erreur) sans appeler `process.exit`, et affiche
+chaque cause d'une erreur, y compris le message de PostgreSQL.
+
+### Écrire une migration
+
+```ts
+import { column, defineMigration, defineTable, eq, integer, run, text, update } from "@projet/framework";
+
+// La table telle qu'elle est à ce moment de l'historique, pour modifier ses données.
+const journeys = defineTable("journeys", { id: integer(), visibility: text(), status: text() });
+
+export default defineMigration({
+    name: "20261215090000_add_status",
+    async up(m) {
+        await m.addColumn("journeys", "status", column.text().default("draft").oneOf(["draft", "published"]));
+        await run(m.db, update(journeys, { status: "published" }).where(eq(journeys.columns.visibility, "public")));
+    },
+    async down(m) {
+        await m.dropColumn("journeys", "status");
+    },
+});
+```
+
+- **Colonnes** : `column.serial()`, `integer()`, `text()`, `varchar(n)`, `boolean()`, `timestamp()`
+  (`timestamptz`). Une colonne est `NOT NULL` par défaut, comme dans `defineTable`. On ajoute
+  `.nullable()`, `.primaryKey()`, `.unique()`, `.default(valeur)`, `.defaultNow()`, `.oneOf([...])`
+  (`CHECK … IN`) et `.references("table", { onDelete: "cascade" })`.
+- **Opérations** (`m`) : `createTable`, `dropTable`, `renameTable`, `addColumn`, `dropColumn`,
+  `renameColumn`, `changeColumnType`, `setNotNull`, `dropNotNull`, `setDefault`, `setDefaultNow`,
+  `dropDefault`, `addUnique` (option `deferrable`), `dropConstraint`, `createIndex`, `dropIndex`.
+- **Données** : `m.db` est la transaction de la migration. Les données se modifient avec le Query
+  Builder (`run`, `fetchAll`…), sur une table déclarée dans le fichier de la migration. On ne réutilise
+  pas la déclaration de l'application : elle décrit le schéma d'aujourd'hui, pas celui du moment
+  de la migration.
+- **Liste** : le fichier `index.ts` du dossier des migrations importe les migrations dans l'ordre.
+  `migrate:generate` le réécrit à partir des fichiers du dossier, et une liste importée est embarquée
+  par le build de production, alors qu'un dossier parcouru au démarrage ne le serait pas.
+
+### Garanties
+
+- Chaque migration s'exécute dans sa propre transaction (PostgreSQL annule aussi les `CREATE` et les
+  `ALTER`). Si elle échoue, rien n'est appliqué pour elle, et les migrations précédentes restent appliquées.
+- Un verrou consultatif (`pg_advisory_xact_lock`) fait passer l'une après l'autre deux commandes lancées
+  en même temps, par exemple deux conteneurs qui démarrent : une migration n'est jamais jouée deux fois.
+- Aucune opération n'accepte de SQL écrit par l'appelant. Les noms passent par la même vérification
+  que le Query Builder. PostgreSQL n'accepte pas de paramètre `$n` dans un `DEFAULT` ou un `CHECK` :
+  ces valeurs sont donc écrites dans le texte SQL par `literalSql`, avec des apostrophes doublées.
+  Elles viennent du code des migrations, jamais d'une requête HTTP.
+
+### Limites
+
+Pas de comparaison automatique entre `defineTable` et la base. Pas de types `bigint`, `numeric`, `jsonb`
+ni tableau, et pas de `CHECK` libre. `migrate:generate` est une commande de développement : elle écrit
+dans le dossier des sources, qui n'existe pas dans l'image de production.
+
 ## Contrat HTTP
 
 Le framework expose `createKernel`, `routeRegistry`, `RequestContext`, `Controller`,

@@ -1,10 +1,11 @@
-# Base PostgreSQL de développement de l'application.
+# Environnement de DÉVELOPPEMENT local : PostgreSQL + API lancée par tsx watch.
 #
-# Les valeurs viennent du fichier .env placé à côté de ce fichier (jamais versionné) :
-#   POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB → lues ici, pour créer la base dans le conteneur
-#   DATABASE_URL                                  → lue par l'API (voir packages/framework/.env.example)
+# Les valeurs viennent du fichier .env placé à côté de ce fichier (jamais versionné, modèle : .env.example).
+# Le dépôt est monté dans le conteneur : une modification de apps/api/src ou de packages/framework/src
+# relance l'API, sans rebuild. Au démarrage, les migrations en attente sont appliquées.
 #
-# Démarrer : docker compose up -d     Arrêter : docker compose down
+# Démarrer : docker compose up --build     Arrêter : docker compose down
+# Après un changement de dépendances npm : docker compose up --build --renew-anon-volumes
 name: carnet-voyage
 
 services:
@@ -17,7 +18,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD doit être défini dans .env}
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB doit être défini dans .env}
     ports:
-      # Lié à 127.0.0.1 : la base est joignable depuis cette machine, jamais depuis le réseau.
+      # Lié à 127.0.0.1 : la base est joignable depuis cette machine (client SQL, npm run dev hors Docker),
+      # jamais depuis le réseau.
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       # Volume nommé : les données survivent à un `docker compose down` et au redémarrage.
@@ -27,6 +29,40 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  api:
+    build:
+      # Racine du monorepo : l'image installe les dépendances de tous les paquets.
+      context: ../..
+      dockerfile: apps/api/Dockerfile
+      target: dev
+    # Nom explicite, distinct de l'image de production (carnet-voyage-api-prod) : sans lui, compose
+    # nommerait cette image carnet-voyage-api, et un autre build sous ce nom la remplacerait.
+    image: carnet-voyage-api-dev:latest
+    # Migrations en attente, puis serveur relancé à chaque modification d'un fichier importé.
+    command:
+      - sh
+      - -c
+      - ../../node_modules/.bin/tsx src/cli.ts migrate && exec ../../node_modules/.bin/tsx watch src/main.ts
+    init: true
+    env_file: .env
+    environment:
+      # Dans le réseau Docker, la base s'appelle `db` (et non 127.0.0.1 comme dans .env).
+      # Le mot de passe est inséré tel quel dans l'URL : lettres et chiffres seulement.
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      # Écoute sur toutes les interfaces du conteneur ; le port publié ci-dessous reste limité à 127.0.0.1.
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: "3000"
+    ports:
+      - "127.0.0.1:${SERVER_PORT:-3000}:3000"
+    volumes:
+      # Le dépôt entier : sources du framework et de l'API, tsconfig, uploads/ de apps/api.
+      - ../..:/app
+      # node_modules reste celui de l'image (binaires Linux), et non celui de la machine hôte.
+      - /app/node_modules
+    depends_on:
+      db:
+        condition: service_healthy
 
 volumes:
   db-data:

@@ -90,9 +90,13 @@ describe("Vérification", () => {
         expect(bcrypt.getRounds(String(dummyHash))).toBe(SALT_ROUNDS);
     });
 
-    it("ne calcule l'empreinte factice qu'une seule fois", async () => {
-        const hasher = createPasswordHasher({ saltRounds: SALT_ROUNDS });
+    it("calcule l'empreinte factice dès la création, une seule fois", async () => {
         const hash = vi.spyOn(bcrypt, "hash");
+        const hasher = createPasswordHasher({ saltRounds: SALT_ROUNDS });
+
+        // Lancée avant toute connexion : le premier compte inexistant ne paie pas ce hachage
+        // en plus de la comparaison, et ne se distingue donc pas d'un mauvais mot de passe.
+        expect(hash).toHaveBeenCalledOnce();
 
         await hasher.verify("premier essai", undefined);
         await hasher.verify("second essai", undefined);

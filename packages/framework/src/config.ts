@@ -38,6 +38,9 @@ export type FrameworkConfig = {
     };
     http: {
         maxBodyBytes: number;
+        // true seulement derrière un proxy (HTTPS) qui ajoute X-Forwarded-For : l'IP du client
+        // est alors lue dans cet en-tête plutôt que sur la connexion, qui est celle du proxy.
+        trustProxy: boolean;
     };
     // Délai laissé aux requêtes en cours à l'arrêt, avant de couper les connexions restantes.
     shutdown: {
@@ -338,6 +341,7 @@ export function loadConfig(
         },
         http: {
             maxBodyBytes: maxHttpBodyBytes,
+            trustProxy: readBoolean(env, "TRUST_PROXY", false),
         },
         shutdown: {
             timeoutMs: readInteger(

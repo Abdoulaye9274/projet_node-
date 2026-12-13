@@ -2,15 +2,36 @@
 
 Les commandes ci-dessous s'exécutent depuis `apps/api`, après installation des dépendances du monorepo.
 Pour une nouvelle installation, copier `.env.example` en `.env`, puis renseigner le mot de passe PostgreSQL,
-le même mot de passe encodé dans `DATABASE_URL` et un `JWT_SECRET` aléatoire.
+le même mot de passe dans `DATABASE_URL` et un `JWT_SECRET` aléatoire. Le mot de passe ne contient
+que des lettres et des chiffres : `docker-compose.yml` l'insère tel quel dans l'URL de connexion du conteneur.
 Conserver son `.env` s'il existe déjà.
 
+Tout dans Docker (base + API avec `tsx watch`, migrations appliquées au démarrage) :
+
 ```bash
-docker compose up -d
+docker compose up --build
+```
+
+Ou la base seule dans Docker et l'API sur la machine :
+
+```bash
+docker compose up -d db
 npm run db -- migrate
 npm run db -- migrate:status
 npm run dev
 ```
+
+## Liste des endpoints
+
+`http/api.http` liste toutes les routes de l'API, avec un exemple de requête pour chacune et les erreurs à
+démontrer (401, 404, 405, 422, chemin forgé). Il s'ouvre avec le client HTTP de PhpStorm/WebStorm, ou avec
+l'extension httpyac de VS Code. Choisir l'environnement `local` (http://127.0.0.1:3000) ou `production`
+(https://carnet-voyage.theo-gambier.fr), défini dans `http/http-client.env.json`, puis exécuter les requêtes
+dans l'ordre. La première crée un compte de démonstration aléatoire ; les suivantes réutilisent le jeton et
+les identifiants renvoyés. Les uploads envoient `http/image.png`.
+
+Le déploiement de production (`Dockerfile`, `compose.prod.yml`, `.env.production.example`) est décrit dans
+le README à la racine du dépôt, section « Build et déploiement en production ».
 
 ## Mise à jour des courriels
 

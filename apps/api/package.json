@@ -3,5 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
-  "type": "module"
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file=.env src/main.ts",
+    "db": "tsx --env-file=.env src/cli.ts",
+    "user:role": "tsx --env-file=.env src/user-role.ts"
+  },
+  "dependencies": {
+    "@projet/framework": "*"
+  }
 }

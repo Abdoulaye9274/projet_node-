@@ -17,6 +17,7 @@ import { runMiddlewareChain } from "./middleware-chain.ts";
 import { loadConfig } from "./config.ts";
 import { routeRegistry } from "./router.ts";
 import { closeDatabase, openDatabase, type Database } from "./orm/database.ts";
+import { resolveClientIp } from "./client-ip.ts";
 import { createErrorResponse, HttpError } from "./http-error.ts";
 import { createCorsMiddleware } from "./security/cors.ts";
 import { createSecurityHeadersMiddleware } from "./security/security-headers.ts";
@@ -283,7 +284,11 @@ async function handleRequest(
         query,
         headers: request.headers,
         body: undefined,
-        ip: request.socket.remoteAddress,
+        ip: resolveClientIp(
+            request.socket.remoteAddress,
+            request.headers["x-forwarded-for"],
+            config.http.trustProxy
+        ),
         ...(result.route === undefined
             ? {}
             : { routeName: result.route.name ?? result.route.path }),

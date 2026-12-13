@@ -2,6 +2,49 @@
 
 Framework HTTP développé en TypeScript 
 
+## Lancer le serveur en local
+
+Prérequis : Docker et Docker Compose. Les commandes s'exécutent depuis `apps/api`.
+
+1. Créer la configuration locale, si `apps/api/.env` n'existe pas encore (ne jamais le versionner) :
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   Puis y renseigner `POSTGRES_PASSWORD` (lettres et chiffres, par exemple `openssl rand -hex 24`),
+   le même mot de passe dans `DATABASE_URL`, et un `JWT_SECRET` (par exemple `openssl rand -hex 32`).
+
+2. Démarrer la base et l'API :
+
+   ```bash
+   docker compose up --build
+   ```
+
+   Le conteneur `api` applique les migrations en attente, puis lance l'API avec `tsx watch` sur
+   http://127.0.0.1:3000 (le port suit `SERVER_PORT` de `.env`). Le dépôt est monté dans le conteneur :
+   une modification de `apps/api/src` ou de `packages/framework/src` relance l'API, sans rebuild.
+
+3. Vérifier :
+
+   ```bash
+   curl -i http://127.0.0.1:3000/health
+   ```
+
+Commandes utiles :
+
+| Action | Commande |
+| --- | --- |
+| Démarrer en arrière-plan | `docker compose up -d --build` |
+| Suivre les journaux de l'API | `docker compose logs -f api` |
+| État des migrations | `docker compose exec api npm run db -- migrate:status` |
+| Changer le rôle d'un compte | `docker compose exec api npm run user:role -- <email> <user\|admin>` |
+| Arrêter (les données restent) | `docker compose down` |
+| Après un changement de dépendances npm | `docker compose up --build --renew-anon-volumes` |
+
+La base reste publiée sur `127.0.0.1:5432` : `npm run dev` hors Docker fonctionne toujours, avec
+`DATABASE_URL` pointant sur `127.0.0.1`. Dans le conteneur, `docker-compose.yml` remplace l'hôte par `db`.
+
 ## Organisation
 
 - packages/framework : framework HTTP réutilisable
@@ -337,6 +380,12 @@ valeur secrète de remplacement n'est utilisée.
 Les middlewares globaux s'ajoutent avec `routeRegistry.use(...)`. Le framework fournit
 `createRateLimiter`, `createLoggerMiddleware` et `createCompressionMiddleware`.
 Le rate limiter expose `.clear()` pour arrêter ses timers et isoler les tests.
+
+Le rate limiter et le logger identifient le client par `context.ip`. Par défaut, c'est l'adresse
+de la connexion. Derrière un proxy HTTPS, cette adresse est celle du proxy pour tout le monde : avec
+`TRUST_PROXY=true`, le framework lit plutôt la dernière adresse de `X-Forwarded-For`, celle que le
+proxy ajoute. Les adresses placées avant viennent du client et ne sont jamais lues. Une seule couche
+de proxy est prise en compte, et l'option ne doit pas être activée si l'API est joignable directement.
 
 `HTTP_MAX_BODY_SIZE_BYTES` limite la taille des corps lus en mémoire (réponse 413), à 1 Mio
 par défaut. Un
@@ -737,3 +786,166 @@ corps tels quels.
   autre chose après. `X-Content-Type-Options: nosniff` et la CSP par défaut empêchent le navigateur
   d'en exécuter le contenu.
 - Si le processus s'arrête brutalement pendant une réception, le fichier partiel reste sur le disque.
+
+## Build et déploiement en production
+
+### Build
+
+```bash
+npm run typecheck   # vérification des types par tsc, sans émission : étape distincte et obligatoire
+npm run build       # rolldown : apps/api/dist (main.js, cli.js, user-role.js)
+```
+
+`apps/api/rolldown.config.ts` regroupe l'API, le framework et les dépendances de production (`pg`,
+`bcryptjs`, `jsonwebtoken`) dans `apps/api/dist`, sans source map (elle contiendrait le TypeScript).
+`dist/` s'exécute donc sans `node_modules`. rolldown est fixé à la version déjà utilisée par vitest,
+pour n'en installer qu'un exemplaire.
+
+### Image Docker
+
+`apps/api/Dockerfile` se construit depuis la racine du monorepo, en plusieurs étapes :
+
+| Étape | Rôle |
+| --- | --- |
+| `deps` | `npm ci` du monorepo |
+| `dev` | image de développement (`tsx watch`), utilisée par `docker-compose.yml` |
+| `build` | `tsc --noEmit` puis `npm run build` : une erreur de type empêche l'image d'exister |
+| `production` | Alpine + binaire `node` + `dist/`, rien d'autre |
+
+L'image de production ne contient ni sources TypeScript, ni `node_modules`, ni npm. Elle tourne sous
+l'utilisateur `node` (uid 1000, non-root), et `dist/` appartient à root : le processus ne peut pas le
+modifier. `apps/api/Dockerfile.dockerignore` n'envoie au build qu'une liste blanche (manifestes npm,
+`tsconfig.json`, sources) : `.env`, `uploads/` et `node_modules` n'y entrent jamais.
+
+### Déploiement derrière Traefik, par contexte Docker
+
+`apps/api/compose.prod.yml` suppose un Traefik déjà en place sur le serveur, avec un point d'entrée
+HTTPS et un résolveur de certificats (Let's Encrypt). Le déploiement se lance **depuis le poste** d'un
+membre du groupe, à travers un contexte Docker qui pilote par SSH le démon Docker du serveur :
+
+| Élément | Où |
+| --- | --- |
+| `compose.prod.yml`, `.env.production`, lecture des variables | sur le poste, dans `apps/api` |
+| Contexte de build (liste blanche de `Dockerfile.dockerignore`) | envoyé du poste au serveur |
+| Build de l'image, conteneurs, données (`DATA_DIR`) | sur le serveur |
+
+Le serveur n'a besoin ni du dépôt ni de `.env.production`. L'image est construite sur le serveur, donc
+pour son processeur, même depuis un Mac ARM. Ce qui est déployé est le dossier de travail du poste,
+modifications non commitées comprises : déployer depuis un `main` à jour et propre.
+
+#### Préparer le serveur (une fois)
+
+1. Installer Docker Engine et le plugin Compose, et activer Docker au démarrage de la machine :
+
+   ```bash
+   sudo systemctl enable --now docker
+   ```
+
+2. Créer un utilisateur de déploiement, membre du groupe `docker` (ce groupe équivaut à un accès root :
+   le réserver à ce compte), puis y installer la clé SSH publique de chaque membre qui déploie :
+
+   ```bash
+   sudo adduser deploy
+   sudo usermod -aG docker deploy
+   ```
+
+   Ne jamais exposer le démon Docker sur le réseau (ports 2375/2376) : tout passe par SSH.
+
+3. Relever le nom du réseau Docker de Traefik (`docker network ls`), de son point d'entrée HTTPS et de
+   son résolveur de certificats : ils vont dans `TRAEFIK_NETWORK`, `TRAEFIK_ENTRYPOINT` et
+   `TRAEFIK_CERT_RESOLVER`.
+
+4. Créer les dossiers de données. `DATA_DIR` est un chemin **du serveur** : `postgres/` reçoit la base,
+   `uploads/` les fichiers téléversés. Docker ne les crée pas (exemple avec `DATA_DIR=/srv/carnet`) :
+
+   ```bash
+   sudo mkdir -p /srv/carnet/postgres /srv/carnet/uploads
+   sudo chown 70:70 /srv/carnet/postgres     # utilisateur postgres de l'image postgres:17-alpine
+   sudo chown 1000:1000 /srv/carnet/uploads  # utilisateur node de l'image de l'API
+   ```
+
+5. Faire pointer le DNS de `API_DOMAIN` (enregistrement A) vers l'adresse IP du serveur.
+
+#### Préparer le poste (une fois)
+
+1. Vérifier que la connexion SSH fonctionne par clé, sans mot de passe, et que Docker répond :
+
+   ```bash
+   ssh deploy@IP_DU_SERVEUR docker info
+   ```
+
+   Facultatif, un alias dans `~/.ssh/config` ; `ControlMaster` réutilise la connexion et accélère
+   nettement les commandes Docker :
+
+   ```
+   Host vps
+       HostName IP_DU_SERVEUR
+       User deploy
+       ControlMaster auto
+       ControlPath ~/.ssh/cm-%r@%h:%p
+       ControlPersist 10m
+   ```
+
+2. Créer le contexte Docker, puis le tester :
+
+   ```bash
+   docker context create vps --docker "host=ssh://vps"
+   docker --context vps ps
+   ```
+
+3. Créer la configuration de production, depuis `apps/api` :
+
+   ```bash
+   cp .env.production.example .env.production
+   ```
+
+   Renseigner au minimum `API_DOMAIN`, `DATA_DIR`, `POSTGRES_PASSWORD` (`openssl rand -hex 24`) et
+   `JWT_SECRET` (`openssl rand -hex 32`), et les trois variables `TRAEFIK_*`. Ce fichier n'est jamais
+   versionné : le garder dans un coffre partagé par le groupe. Un autre `POSTGRES_PASSWORD` ferait échouer
+   la connexion à une base déjà créée, et un autre `JWT_SECRET` invaliderait tous les jetons.
+
+#### Déployer
+
+Depuis `apps/api`, au premier déploiement comme à chaque mise à jour :
+
+```bash
+docker --context vps compose -f compose.prod.yml --env-file .env.production up -d --build --wait
+```
+
+Passer `--context` à chaque commande plutôt que `docker context use` : un contexte actif oublié ferait
+s'exécuter une commande de développement (`docker compose down -v`…) sur la production.
+
+Commandes utiles, toujours depuis `apps/api` :
+
+| Action | Commande |
+| --- | --- |
+| État des services | `docker --context vps compose -f compose.prod.yml --env-file .env.production ps` |
+| Journaux de l'API | `docker --context vps compose -f compose.prod.yml --env-file .env.production logs -f api` |
+| Passer un compte admin | `docker --context vps compose -f compose.prod.yml --env-file .env.production exec api node dist/user-role.js <email> admin` |
+| Arrêter (les données restent) | `docker --context vps compose -f compose.prod.yml --env-file .env.production down` |
+
+Ce que fait la pile :
+
+- **HTTPS sur un nom de domaine** : Traefik route `Host(API_DOMAIN)` vers le port 3000 de l'API et
+  gère le certificat. L'API ne publie aucun port sur la machine.
+- **Base non exposée** : PostgreSQL n'est que sur le réseau interne `internal`, sans port publié.
+  Le mot de passe n'a pas de valeur par défaut : compose refuse de démarrer s'il manque.
+- **Migrations** : le service `migrate` exécute `node dist/cli.js migrate`, puis s'arrête. L'API ne
+  démarre que s'il a réussi.
+- **Santé au démarrage** : l'image interroge `/health` toutes les 10 secondes. Traefik n'envoie du
+  trafic qu'à un conteneur sain, et `--wait` fait échouer le déploiement si la migration échoue ou si
+  l'API n'est pas saine.
+- **Persistance** : volumes nommés `db-data` (base) et `uploads` (fichiers téléversés), stockés dans
+  `DATA_DIR/postgres` et `DATA_DIR/uploads`. Les données survivent à `down`, aux redéploiements et même à
+  `down -v`, qui ne retire que la déclaration des volumes. Sauvegarder `DATA_DIR` suffit. Docker ne modifie
+  pas un volume existant : pour changer `DATA_DIR`, arrêter la pile, déplacer les données, puis relancer
+  avec `down -v` suivi de `up`.
+- **Secrets** : `JWT_SECRET` et le mot de passe ne sont que dans `.env.production`, sur le poste qui
+  déploie, exclu de git par `.gitignore`. Le serveur ne les reçoit que dans la configuration des conteneurs.
+- **Arrêt gracieux** : `node` reçoit `SIGTERM` directement (forme exec du `CMD`), le kernel termine
+  les requêtes en cours (`SHUTDOWN_TIMEOUT_MS`), ferme la base, et le processus sort avec le code 0.
+  `stop_grace_period` laisse 15 secondes avant `SIGKILL`.
+- **Redémarrage de la machine** : `restart: unless-stopped` relance la base et l'API au démarrage
+  de Docker (le service Docker doit être activé au boot, par exemple `systemctl enable docker`).
+- **IP des clients** : `TRUST_PROXY=true`, l'IP utilisée par le limiteur de débit et le journal est
+  lue dans `X-Forwarded-For` ajouté par Traefik.

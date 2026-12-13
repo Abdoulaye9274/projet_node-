@@ -1,0 +1,117 @@
+# Production : API + PostgreSQL, derrière un Traefik déjà en place sur le serveur.
+#
+# Prérequis : Traefik écoute en HTTPS, sur un réseau Docker externe (TRAEFIK_NETWORK), avec un résolveur
+# de certificats (TRAEFIK_CERT_RESOLVER). Les valeurs viennent de .env.production (jamais versionné),
+# à créer sur le poste depuis .env.production.example.
+#
+# Déployer (ou mettre à jour) depuis le poste, dans apps/api, par le contexte Docker du serveur :
+#   docker --context vps compose -f compose.prod.yml --env-file .env.production up -d --build --wait
+# `--wait` fait échouer la commande si la migration échoue ou si l'API n'est pas saine au démarrage.
+#
+# Les données sont écrites sur le serveur dans DATA_DIR (postgres/ et uploads/), dossiers à créer avant
+# le premier déploiement : voir la section « Build et déploiement en production » du README.
+name: carnet-voyage-prod
+
+x-api-image: &api-image
+  build:
+    # Racine du monorepo : l'image a besoin de packages/framework.
+    context: ../..
+    dockerfile: apps/api/Dockerfile
+    target: production
+  # Nom distinct de l'image de développement (carnet-voyage-api-dev) : sur une même machine,
+  # un build de l'une ne doit jamais remplacer l'autre.
+  image: carnet-voyage-api-prod:latest
+
+x-database-url: &database-url
+  # Construite ici depuis les mêmes valeurs que la base : le mot de passe doit donc être sûr dans une URL
+  # (lettres et chiffres, par exemple `openssl rand -hex 24`).
+  DATABASE_URL: postgres://${POSTGRES_USER:?POSTGRES_USER manquant}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD manquant}@db:5432/${POSTGRES_DB:?POSTGRES_DB manquant}
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER manquant}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD manquant}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB manquant}
+    # Aucun port publié, et seulement sur le réseau interne : la base n'est jamais joignable de l'extérieur.
+    networks: [internal]
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Applique les migrations en attente, puis s'arrête. L'API ne démarre que s'il a réussi.
+  migrate:
+    <<: *api-image
+    command: ["node", "dist/cli.js", "migrate"]
+    restart: "no"
+    environment:
+      <<: *database-url
+    networks: [internal]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *api-image
+    restart: unless-stopped
+    # Les autres réglages (JWT_SECRET, CORS, limites…) sont lus par le framework dans ce fichier.
+    env_file: .env.production
+    environment:
+      <<: *database-url
+      NODE_ENV: production
+      # Écoute sur toutes les interfaces du conteneur : seul Traefik y accède, par le réseau Docker.
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: "3000"
+      UPLOAD_DIRECTORY: /app/uploads
+      # Derrière Traefik : l'IP du client est lue dans X-Forwarded-For (limite de débit, journal).
+      TRUST_PROXY: "true"
+    volumes:
+      - uploads:/app/uploads
+    networks: [internal, traefik]
+    # Laisse au kernel le temps de finir les requêtes (SHUTDOWN_TIMEOUT_MS, 5 s par défaut) avant SIGKILL.
+    stop_grace_period: 15s
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: ${TRAEFIK_NETWORK:-traefik}
+      traefik.http.routers.carnet-api.rule: Host(`${API_DOMAIN:?API_DOMAIN manquant}`)
+      traefik.http.routers.carnet-api.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.carnet-api.tls: "true"
+      traefik.http.routers.carnet-api.tls.certresolver: ${TRAEFIK_CERT_RESOLVER:-letsencrypt}
+      traefik.http.services.carnet-api.loadbalancer.server.port: "3000"
+
+networks:
+  # Réseau privé API ↔ base.
+  internal: {}
+  # Réseau de Traefik, créé en dehors de ce projet.
+  traefik:
+    external: true
+    name: ${TRAEFIK_NETWORK:-traefik}
+
+# Volumes nommés, stockés dans un dossier choisi du serveur (DATA_DIR) plutôt que dans /var/lib/docker :
+# l'emplacement des données est connu, et il suffit de sauvegarder DATA_DIR.
+# Le chemin est lu sur le serveur, jamais sur le poste qui lance la commande, et les dossiers doivent
+# déjà exister. Docker ne modifie pas un volume existant : changer DATA_DIR impose de recréer les volumes.
+volumes:
+  db-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${DATA_DIR:?DATA_DIR manquant}/postgres
+  uploads:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${DATA_DIR:?DATA_DIR manquant}/uploads

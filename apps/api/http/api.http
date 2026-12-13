@@ -1,0 +1,285 @@
+# Endpoints de l'API des carnets de voyage.
+#
+# Format du client HTTP des IDE JetBrains (PhpStorm, WebStorm…), aussi lu par l'extension httpyac de VS Code.
+# Choisir l'environnement `local` ou `production` (http-client.env.json), puis exécuter les requêtes
+# dans l'ordre : chacune réutilise ce que les précédentes ont enregistré (jeton, identifiants).
+#
+# La première requête crée un compte de démonstration neuf, avec un courriel et un mot de passe aléatoires :
+# aucun identifiant n'est écrit dans ce fichier.
+#
+# Compte administrateur de la production : admin@esgi.fr (variable adminEmail, http-client.env.json).
+# Son mot de passe n'est pas versionné : il est transmis à part et se place dans http-client.private.env.json
+# (exclu de git), à côté de ce fichier :
+#   { "production": { "adminPassword": "…" } }
+# Il sert à la section « Administration », qui démontre la différence entre 403 (rôle user) et 204 (rôle admin).
+#
+# Toutes les routes existent aussi préfixées par la version par défaut : /v1/health, /v1/journeys…
+# Les erreurs ont toujours la forme { "error": { "code", "message", "details"? } }.
+
+### État · Santé de l'API
+GET {{baseUrl}}/health
+
+### État · Métriques (durée de fonctionnement, nombre de requêtes, durée moyenne, compteurs par statut)
+GET {{baseUrl}}/metrics
+
+### Comptes · Inscription — crée un compte de démonstration aléatoire (201)
+< {%
+    const suffix = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    client.global.set("email", `demo-${suffix}@example.com`);
+    client.global.set("password", `Demo-${Math.random().toString(36).slice(2)}-${suffix}`);
+%}
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}",
+  "displayName": "Compte de démonstration"
+}
+
+### Comptes · Connexion — enregistre le jeton pour les requêtes suivantes (200)
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+> {% client.global.set("token", response.body.token); %}
+
+### Comptes · Profil courant (200 ; 401 sans jeton)
+GET {{baseUrl}}/me
+Authorization: Bearer {{token}}
+
+### Comptes · Modifier son nom affiché (200)
+PATCH {{baseUrl}}/me
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "displayName": "Voyageur de démonstration"
+}
+
+### Comptes · Changer son avatar — champ `avatar`, JPEG ou PNG, 2 Mo maximum (200)
+PATCH {{baseUrl}}/me/avatar
+Authorization: Bearer {{token}}
+Content-Type: multipart/form-data; boundary=boundary
+
+--boundary
+Content-Disposition: form-data; name="avatar"; filename="image.png"
+Content-Type: image/png
+
+< ./image.png
+--boundary--
+
+> {% client.global.set("avatarUrl", response.body.user.avatarUrl); %}
+
+### Comptes · Lire l'avatar (URL renvoyée par le profil : /v1/avatars/{fichier})
+GET {{baseUrl}}{{avatarUrl}}
+
+### Carnets · Créer un carnet — multipart : title, summary, visibility (public | private), cover obligatoire (201)
+POST {{baseUrl}}/journeys
+Authorization: Bearer {{token}}
+Content-Type: multipart/form-data; boundary=boundary
+
+--boundary
+Content-Disposition: form-data; name="title"
+
+Road trip en Islande
+--boundary
+Content-Disposition: form-data; name="summary"
+
+Dix jours autour de l'île.
+--boundary
+Content-Disposition: form-data; name="visibility"
+
+public
+--boundary
+Content-Disposition: form-data; name="cover"; filename="image.png"
+Content-Type: image/png
+
+< ./image.png
+--boundary--
+
+> {% client.global.set("journeyId", response.body.journey.id); %}
+
+### Carnets · Liste des carnets (v1) — filtres : q, authorId, visibility ; tri : sort (createdAt | stepCount | commentCount),
+# direction (asc | desc) ; pagination : limit avec page ou offset (pas les deux). Le jeton est facultatif :
+# avec lui, les carnets privés de l'utilisateur apparaissent aussi.
+GET {{baseUrl}}/journeys?q=Islande&sort=createdAt&direction=desc&page=1&limit=10
+Authorization: Bearer {{token}}
+
+### Carnets · Liste des carnets (v2) — forme détaillée : auteur, couverture, tags, compteurs
+GET {{baseUrl}}/v2/journeys?limit=10
+
+### Carnets · Détail d'un carnet (v1) — 404 si le carnet est privé et que l'appelant n'en est pas l'auteur
+GET {{baseUrl}}/journeys/{{journeyId}}
+
+### Carnets · Détail d'un carnet (v2) — carnet, auteur, tags, étapes et commentaires en un seul appel, paginés à part
+GET {{baseUrl}}/v2/journeys/{{journeyId}}?stepsLimit=10&stepsOffset=0&commentsLimit=10&commentsOffset=0
+Accept-Encoding: gzip
+
+### Carnets · Image de couverture
+GET {{baseUrl}}/journeys/{{journeyId}}/cover
+
+### Carnets · Modifier un carnet — au moins un champ parmi title, summary (null pour l'effacer), visibility (200)
+PATCH {{baseUrl}}/journeys/{{journeyId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "summary": "Dix jours autour de l'île, en van."
+}
+
+### Carnets · Remplacer les tags (v2) — 20 tags maximum, 40 caractères chacun (200)
+PUT {{baseUrl}}/v2/journeys/{{journeyId}}/tags
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "tags": ["islande", "road trip", "nature"]
+}
+
+### Étapes · Ajouter une étape — multipart : title, description, date (AAAA-MM-JJ), position (facultative), photo obligatoire (201)
+POST {{baseUrl}}/journeys/{{journeyId}}/steps
+Authorization: Bearer {{token}}
+Content-Type: multipart/form-data; boundary=boundary
+
+--boundary
+Content-Disposition: form-data; name="title"
+
+Reykjavik
+--boundary
+Content-Disposition: form-data; name="description"
+
+Arrivée et tour de la ville.
+--boundary
+Content-Disposition: form-data; name="date"
+
+2026-07-01
+--boundary
+Content-Disposition: form-data; name="photo"; filename="image.png"
+Content-Type: image/png
+
+< ./image.png
+--boundary--
+
+> {% client.global.set("stepId", response.body.step.id); %}
+
+### Étapes · Ajouter une deuxième étape
+POST {{baseUrl}}/journeys/{{journeyId}}/steps
+Authorization: Bearer {{token}}
+Content-Type: multipart/form-data; boundary=boundary
+
+--boundary
+Content-Disposition: form-data; name="title"
+
+Cercle d'or
+--boundary
+Content-Disposition: form-data; name="date"
+
+2026-07-02
+--boundary
+Content-Disposition: form-data; name="photo"; filename="image.png"
+Content-Type: image/png
+
+< ./image.png
+--boundary--
+
+> {% client.global.set("secondStepId", response.body.step.id); %}
+
+### Étapes · Liste des étapes, dans l'ordre — pagination : page, limit
+GET {{baseUrl}}/journeys/{{journeyId}}/steps?page=1&limit=20
+
+### Étapes · Déplacer une étape — position entre 1 et le nombre d'étapes (200)
+PATCH {{baseUrl}}/journeys/{{journeyId}}/steps/{{secondStepId}}/position
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "position": 1
+}
+
+### Étapes · Photo d'une étape
+GET {{baseUrl}}/journeys/{{journeyId}}/steps/{{stepId}}/photo
+
+### Commentaires · Commenter un carnet — 2000 caractères maximum (201)
+POST {{baseUrl}}/journeys/{{journeyId}}/comments
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "content": "Superbe itinéraire !"
+}
+
+> {% client.global.set("commentId", response.body.comment.id); %}
+
+### Commentaires · Liste des commentaires — pagination : limit avec page ou offset
+GET {{baseUrl}}/journeys/{{journeyId}}/comments?page=1&limit=20
+
+### Commentaires · Supprimer son propre commentaire (204)
+DELETE {{baseUrl}}/journeys/{{journeyId}}/comments/{{commentId}}
+Authorization: Bearer {{token}}
+
+### Administration · Commentaire à modérer, posté par le compte de démonstration (201)
+POST {{baseUrl}}/journeys/{{journeyId}}/comments
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "content": "Commentaire à modérer."
+}
+
+> {% client.global.set("moderatedCommentId", response.body.comment.id); %}
+
+### Administration · 403 — la modération est refusée à un compte `user`
+DELETE {{baseUrl}}/admin/journeys/{{journeyId}}/comments/{{moderatedCommentId}}
+Authorization: Bearer {{token}}
+
+### Administration · Connexion du compte admin — enregistre son jeton (200)
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{adminEmail}}",
+  "password": "{{adminPassword}}"
+}
+
+> {% client.global.set("adminToken", response.body.token); %}
+
+### Administration · Profil du compte admin — role: "admin" (200)
+GET {{baseUrl}}/me
+Authorization: Bearer {{adminToken}}
+
+### Administration · Modérer le commentaire d'un autre compte (204)
+DELETE {{baseUrl}}/admin/journeys/{{journeyId}}/comments/{{moderatedCommentId}}
+Authorization: Bearer {{adminToken}}
+
+### Erreurs à démontrer · 401 — jeton absent
+GET {{baseUrl}}/me
+
+### Erreurs à démontrer · 404 — route inconnue
+GET {{baseUrl}}/route-inconnue
+
+### Erreurs à démontrer · 405 — méthode non permise, avec l'en-tête Allow
+DELETE {{baseUrl}}/health
+
+### Erreurs à démontrer · 422 — validation détaillée
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "email": "pas-un-courriel",
+  "password": "court"
+}
+
+### Erreurs à démontrer · 422 — page et offset ensemble
+GET {{baseUrl}}/journeys?page=1&offset=0
+
+### Erreurs à démontrer · 400 — chemin de fichier forgé
+GET {{baseUrl}}/avatars/..%2F..%2Fetc%2Fpasswd
+
+### Nettoyage · Supprimer le carnet (suppression logique, 204) — il renvoie ensuite 404
+DELETE {{baseUrl}}/journeys/{{journeyId}}
+Authorization: Bearer {{token}}

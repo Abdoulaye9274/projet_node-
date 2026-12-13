@@ -7,7 +7,9 @@
   "scripts": {
     "dev": "tsx watch --env-file=.env src/main.ts",
     "db": "tsx --env-file=.env src/cli.ts",
-    "user:role": "tsx --env-file=.env src/user-role.ts"
+    "user:role": "tsx --env-file=.env src/user-role.ts",
+    "build": "rolldown -c rolldown.config.ts",
+    "start": "node dist/main.js"
   },
   "dependencies": {
     "@projet/framework": "*"

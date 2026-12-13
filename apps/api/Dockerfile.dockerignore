@@ -1,0 +1,15 @@
+# Fichier d'exclusion propre à apps/api/Dockerfile (le contexte de build est la racine du monorepo).
+# Liste blanche : tout est exclu, puis seuls les fichiers nécessaires au build sont réintégrés.
+# .env, uploads/, node_modules/, dist/, les tests et la documentation n'entrent jamais dans le build.
+*
+
+!package.json
+!package-lock.json
+!tsconfig.json
+
+!packages/framework/package.json
+!packages/framework/src/
+
+!apps/api/package.json
+!apps/api/rolldown.config.ts
+!apps/api/src/

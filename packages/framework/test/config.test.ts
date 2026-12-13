@@ -25,6 +25,7 @@ describe("Configuration du framework", () => {
             COMPRESSION_MIN_SIZE_BYTES: "512",
             HTTP_MAX_BODY_SIZE_BYTES: "8192",
             SHUTDOWN_TIMEOUT_MS: "2500",
+            TRUST_PROXY: "true",
             API_DEFAULT_VERSION: "v2",
         });
 
@@ -53,7 +54,7 @@ describe("Configuration du framework", () => {
             securityHeaders: { "X-Frame-Options": "DENY" },
             rateLimit: { maxRequests: 25, windowMs: 5000 },
             compression: { enabled: false, minimumSizeBytes: 512 },
-            http: { maxBodyBytes: 8192 },
+            http: { maxBodyBytes: 8192, trustProxy: true },
             shutdown: { timeoutMs: 2500 },
             api: { defaultVersion: "v2" },
         });
@@ -67,6 +68,8 @@ describe("Configuration du framework", () => {
         // Limite et délai sûrs par défaut : 1 Mio de corps JSON, 5 secondes pour s'arrêter.
         expect(config.http.maxBodyBytes).toBe(1024 * 1024);
         expect(config.shutdown.timeoutMs).toBe(5_000);
+        // Sans proxy déclaré, l'IP vient toujours de la connexion : X-Forwarded-For est ignoré.
+        expect(config.http.trustProxy).toBe(false);
         expect(config.server.port).toBe(3000);
     });
 

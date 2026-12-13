@@ -879,6 +879,68 @@ describe("Kernel HTTP", () => {
         }
     });
 
+    it("limite chaque client séparément derrière un proxy quand TRUST_PROXY=true", async () => {
+        vi.stubEnv("TRUST_PROXY", "true");
+        const limiter = createRateLimiter({ maxRequests: 1, windowMs: 30_000 });
+        const seenIps: (string | undefined)[] = [];
+        routeRegistry.use(limiter);
+        routeRegistry.register({
+            method: "GET",
+            path: "/behind-proxy",
+            handler: ({ ip }) => {
+                seenIps.push(ip);
+                return { body: { ok: true } };
+            },
+        });
+
+        try {
+            await withServer(async (baseUrl) => {
+                // Toutes les requêtes arrivent de la même connexion (le proxy) : seul
+                // X-Forwarded-For distingue les clients.
+                const client = (forwardedFor: string) =>
+                    fetch(`${baseUrl}/behind-proxy`, {
+                        headers: { "X-Forwarded-For": forwardedFor },
+                    });
+
+                expect((await client("203.0.113.7")).status).toBe(200);
+                expect((await client("198.51.100.4")).status).toBe(200);
+                // Une adresse inventée par le client devant celle du proxy ne contourne pas la limite.
+                expect((await client("10.0.0.1, 203.0.113.7")).status).toBe(429);
+                expect(seenIps).toEqual(["203.0.113.7", "198.51.100.4"]);
+            });
+        } finally {
+            limiter.clear();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("ignore X-Forwarded-For sans TRUST_PROXY", async () => {
+        const limiter = createRateLimiter({ maxRequests: 1, windowMs: 30_000 });
+        routeRegistry.use(limiter);
+        routeRegistry.register({
+            method: "GET",
+            path: "/direct",
+            handler: () => ({ body: { ok: true } }),
+        });
+
+        try {
+            await withServer(async (baseUrl) => {
+                const first = await fetch(`${baseUrl}/direct`, {
+                    headers: { "X-Forwarded-For": "203.0.113.7" },
+                });
+                // Changer l'en-tête ne suffit pas à obtenir un nouveau quota.
+                const second = await fetch(`${baseUrl}/direct`, {
+                    headers: { "X-Forwarded-For": "198.51.100.4" },
+                });
+
+                expect(first.status).toBe(200);
+                expect(second.status).toBe(429);
+            });
+        } finally {
+            limiter.clear();
+        }
+    });
+
     it("envoie une réponse compressée brute avec gzip et Vary", async () => {
         routeRegistry.use(
             createCompressionMiddleware({ minimumSizeBytes: 1 })

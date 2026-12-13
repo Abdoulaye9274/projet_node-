@@ -46,9 +46,11 @@ export function createPasswordHasher(options: PasswordHashOptions): PasswordHash
         );
     }
 
-    // Empreinte d'une valeur aléatoire, calculée au premier besoin puis réutilisée,
-    // avec le même coût que les vraies empreintes pour que la comparaison dure autant.
-    let dummyHash: Promise<string> | undefined;
+    // Empreinte d'une valeur aléatoire, avec le même coût que les vraies empreintes pour que la
+    // comparaison dure autant. Elle est lancée dès la création, sans bloquer le démarrage : calculée
+    // au premier compte inexistant, elle doublerait le temps de cette requête et révélerait l'absence
+    // du compte.
+    const dummyHash = bcrypt.hash(randomBytes(16).toString("hex"), saltRounds);
 
     return {
         async hash(password) {
@@ -70,7 +72,6 @@ export function createPasswordHasher(options: PasswordHashOptions): PasswordHash
             }
 
             if (passwordHash === undefined) {
-                dummyHash ??= bcrypt.hash(randomBytes(16).toString("hex"), saltRounds);
                 await bcrypt.compare(password, await dummyHash);
                 return false;
             }

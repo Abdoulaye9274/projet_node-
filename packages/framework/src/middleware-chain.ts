@@ -10,16 +10,9 @@ export async function runMiddlewareChain(
     middlewares: Middleware[],
     controller: Controller
 ): Promise<HttpResponse> {
-    // lastIndex sert de garde globale contre les sauts ou appels récursifs
-    // inhabituels; next() possède aussi sa propre garde locale.
-    let lastIndex = -1;
-
+    // Chaque middleware reçoit son propre next(), qui refuse un second appel : la chaîne
+    // ne peut donc avancer que d'un cran à la fois, dans l'ordre.
     async function dispatch(index: number): Promise<HttpResponse> {
-        if (index <= lastIndex) {
-            throw new Error("next() ne peut être appelée qu'une seule fois");
-        }
-
-        lastIndex = index;
         const middleware = middlewares[index];
 
         if (middleware === undefined) {

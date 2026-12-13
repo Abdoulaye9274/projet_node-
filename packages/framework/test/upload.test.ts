@@ -77,7 +77,7 @@ const echo: Controller = (context) => ({
     body: { body: context.body, files: context.files },
 });
 
-function errorOf(response: { body: unknown }): unknown {
+function errorOf(response: { body?: unknown }): unknown {
     return (response.body as { error: unknown }).error;
 }
 

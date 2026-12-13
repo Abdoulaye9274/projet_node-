@@ -73,15 +73,24 @@ describe("migrate", () => {
             down: async () => undefined,
         });
         // La migration est notée comme appliquée après la lecture initiale, avant sa transaction.
+        // La première transaction est celle de la lecture (création de la table de suivi) :
+        // l'autre commande agit juste après, au début de la seconde.
+        let transactions = 0;
         const database: Database = {
             ...fake.database,
             transaction: (work) => {
-                fake.markApplied(racing.name);
+                transactions += 1;
+
+                if (transactions === 2) {
+                    fake.markApplied(racing.name);
+                }
+
                 return fake.database.transaction(work);
             },
         };
 
         expect(await migrate(database, [racing])).toEqual([]);
+        expect(transactions).toBe(2);
     });
 
     it("s'arrête à la première migration qui échoue, en gardant celles d'avant", async () => {
@@ -185,15 +194,23 @@ describe("rollback", () => {
 
     it("saute une migration annulée par une autre commande pendant l'attente du verrou", async () => {
         const fake = createFakeDatabase([{ name: first.name, applied_at: new Date() }]);
+        // Même principe : l'annulation concurrente arrive après la lecture initiale.
+        let transactions = 0;
         const database: Database = {
             ...fake.database,
             transaction: (work) => {
-                fake.markReverted(first.name);
+                transactions += 1;
+
+                if (transactions === 2) {
+                    fake.markReverted(first.name);
+                }
+
                 return fake.database.transaction(work);
             },
         };
 
         expect(await rollback(database, [first])).toEqual([]);
+        expect(transactions).toBe(2);
         expect(fake.statements).not.toContain('DROP TABLE "users"');
     });
 

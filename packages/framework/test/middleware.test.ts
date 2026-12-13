@@ -156,6 +156,24 @@ describe("Chaîne middleware", () => {
             runMiddlewareChain(context, [middleware], () => ({ body: "ok" }))
         ).rejects.toThrow("next() ne peut être appelée qu'une seule fois");
     });
+
+    it("attend la suite avant de propager l'erreur d'un middleware qui n'a pas attendu next", async () => {
+        const order: string[] = [];
+        const middleware: Middleware = async (_context, next) => {
+            void next();
+            throw new Error("middleware");
+        };
+
+        await expect(
+            runMiddlewareChain(context, [middleware], async () => {
+                await new Promise((resolve) => setTimeout(resolve, 5));
+                order.push("contrôleur terminé");
+                throw new Error("contrôleur");
+            })
+        ).rejects.toThrow("middleware");
+        // La suite a fini avant que l'erreur remonte, et son propre échec n'est pas laissé sans gestion.
+        expect(order).toEqual(["contrôleur terminé"]);
+    });
 });
 
 describe("Rate limiter", () => {
@@ -221,6 +239,54 @@ describe("Rate limiter", () => {
         expect(vi.getTimerCount()).toBe(0);
     });
 
+    it("garde les demandes récentes quand la plus ancienne sort de la fenêtre", async () => {
+        vi.useFakeTimers();
+        const limiter = createRateLimiter({ maxRequests: 2, windowMs: 1000 });
+        const next = vi.fn(async () => ({ body: "accepted" }));
+
+        await limiter(context, next);
+        await vi.advanceTimersByTimeAsync(500);
+        await limiter(context, next);
+        expect((await limiter(context, next)).status).toBe(429);
+
+        // La première demande expire : il reste la seconde, le client est encore suivi.
+        await vi.advanceTimersByTimeAsync(501);
+        expect(limiter.trackedClientCount()).toBe(1);
+        expect(await limiter(context, next)).toEqual({ body: "accepted" });
+
+        limiter.clear();
+    });
+
+    it("repart de zéro quand toutes les demandes ont expiré avant leur timer", async () => {
+        vi.useFakeTimers();
+        const limiter = createRateLimiter({ maxRequests: 1, windowMs: 1000 });
+        const next = vi.fn(async () => ({ body: "accepted" }));
+
+        await limiter(context, next);
+        // L'horloge avance sans exécuter les timers : l'entrée existe encore, mais elle est périmée.
+        vi.setSystemTime(Date.now() + 5000);
+
+        expect(await limiter(context, next)).toEqual({ body: "accepted" });
+        expect(vi.getTimerCount()).toBe(1);
+
+        limiter.clear();
+    });
+
+    it("regroupe sous une même clé les requêtes sans adresse IP", async () => {
+        const limiter = createRateLimiter({ maxRequests: 1, windowMs: 1000 });
+        const { ip: _ip, ...withoutIp } = context;
+
+        await limiter(withoutIp, async () => ({ body: "first" }));
+
+        expect((await limiter(withoutIp, async () => ({ body: "second" }))).status).toBe(429);
+
+        limiter.clear();
+    });
+
+    it.each([0, 1.5])("rejette maxRequests = %s", (maxRequests) => {
+        expect(() => createRateLimiter({ maxRequests, windowMs: 1000 })).toThrow("maxRequests");
+    });
+
     it("rejette une fenêtre incompatible avec setTimeout", () => {
         expect(() =>
             createRateLimiter({
@@ -266,6 +332,29 @@ describe("Logger", () => {
         expect(log).toHaveBeenCalledWith(
             expect.objectContaining({ status: 500 })
         );
+    });
+});
+
+describe("Logger par défaut", () => {
+    it("écrit une ligne JSON sans les champs absents de la requête", async () => {
+        const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+        const minimal: RequestContext = {
+            method: "GET",
+            url: "/health",
+            path: "/health",
+            params: {},
+            query: {},
+            headers: {},
+            body: undefined,
+        };
+
+        await createLoggerMiddleware()(minimal, async () => ({ body: "ok" }));
+
+        expect(info).toHaveBeenCalledTimes(1);
+        const record: unknown = JSON.parse(String(info.mock.calls[0]?.[0]));
+
+        expect(record).toEqual({ durationMs: expect.any(Number), url: "/health", status: 200 });
+        info.mockRestore();
     });
 });
 
@@ -371,5 +460,97 @@ describe("Compression", () => {
         );
 
         expect(tooShort.headers?.["Content-Encoding"]).toBeUndefined();
+    });
+
+    const largeBody = { text: "x".repeat(2000) };
+
+    it("applique les valeurs par défaut : active, à partir de 1 024 octets", async () => {
+        const middleware = createCompressionMiddleware();
+        const small = await middleware(
+            { ...context, headers: { "accept-encoding": "gzip" } },
+            async () => ({ body: { ok: true } })
+        );
+        const large = await middleware(
+            { ...context, headers: { "accept-encoding": "gzip" } },
+            async () => ({ body: largeBody })
+        );
+
+        expect(small.headers?.["Content-Encoding"]).toBeUndefined();
+        expect(large.headers?.["Content-Encoding"]).toBe("gzip");
+    });
+
+    it.each([-1, 1.5])("rejette minimumSizeBytes = %s", (minimumSizeBytes) => {
+        expect(() => createCompressionMiddleware({ minimumSizeBytes })).toThrow("minimumSizeBytes");
+    });
+
+    it("laisse la réponse intacte quand la compression est désactivée", async () => {
+        const response = { body: largeBody };
+        const result = await createCompressionMiddleware({ enabled: false })(
+            { ...context, headers: { "accept-encoding": "gzip" } },
+            async () => response
+        );
+
+        expect(result).toBe(response);
+    });
+
+    it("ne compresse pas un type qui ne s'y prête pas, comme une image", async () => {
+        const result = await createCompressionMiddleware({ minimumSizeBytes: 1 })(
+            { ...context, headers: { "accept-encoding": "gzip" } },
+            async () => ({ headers: { "Content-Type": "image/png" }, body: new Uint8Array(2000) })
+        );
+
+        expect(result.headers?.["Content-Encoding"]).toBeUndefined();
+        expect(result.headers?.["Vary"]).toBe("Accept-Encoding");
+    });
+
+    it.each([
+        "application/problem+json",
+        "application/xml",
+        "image/svg+xml; charset=utf-8",
+        "application/javascript",
+        "text/csv",
+    ])("compresse le type %s", async (contentType) => {
+        const result = await createCompressionMiddleware({ minimumSizeBytes: 1 })(
+            { ...context, headers: { "accept-encoding": "deflate" } },
+            async () => ({ headers: { "Content-Type": contentType }, body: "x".repeat(100) })
+        );
+
+        expect(result.headers?.["Content-Encoding"]).toBe("deflate");
+        // Un type +json est sérialisé en JSON (guillemets compris), les autres envoyés tels quels.
+        expect(inflateSync(result.body as Uint8Array).toString()).toContain("x".repeat(100));
+    });
+
+    it("lit un en-tête Accept-Encoding multiple, ignore les éléments vides et les paramètres inconnus", async () => {
+        const result = await createCompressionMiddleware({ minimumSizeBytes: 1 })(
+            {
+                ...context,
+                headers: { "accept-encoding": ["br;q=2", " , gzip;level=9;q=0.5"] as unknown as string },
+            },
+            async () => ({ body: largeBody })
+        );
+
+        // q=2 est hors plage : br est refusé, gzip reste accepté.
+        expect(result.headers?.["Content-Encoding"]).toBe("gzip");
+        expect(JSON.parse(gunzipSync(result.body as Uint8Array).toString())).toEqual(largeBody);
+    });
+
+    it("ne compresse pas sans en-tête Accept-Encoding", async () => {
+        const result = await createCompressionMiddleware({ minimumSizeBytes: 1 })(
+            { ...context, headers: {} },
+            async () => ({ body: largeBody })
+        );
+
+        expect(result.headers?.["Content-Encoding"]).toBeUndefined();
+    });
+
+    it("retire un Content-Length devenu faux après compression", async () => {
+        const result = await createCompressionMiddleware({ minimumSizeBytes: 1 })(
+            { ...context, headers: { "accept-encoding": "br" } },
+            async () => ({ headers: { "content-length": "2011" }, body: largeBody })
+        );
+
+        expect(result.headers?.["Content-Encoding"]).toBe("br");
+        expect(result.headers?.["content-length"]).toBeUndefined();
+        expect(JSON.parse(brotliDecompressSync(result.body as Uint8Array).toString())).toEqual(largeBody);
     });
 });

@@ -149,6 +149,42 @@ describe("Kernel HTTP", () => {
             await kernel.stop();
         }
     });
+    it("coupe les connexions encore ouvertes une fois le délai d'arrêt écoulé", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        let markControllerStarted: () => void = () => undefined;
+        const controllerStarted = new Promise<void>((resolve) => {
+            markControllerStarted = resolve;
+        });
+        const kernel = createKernel({
+            config: loadConfig({
+                SERVER_HOST: "127.0.0.1",
+                SERVER_PORT: "0",
+                SHUTDOWN_TIMEOUT_MS: "50",
+            }),
+            registerRoutes: () => {
+                // Une requête qui ne se termine jamais : sans délai, l'arrêt l'attendrait toujours.
+                routeRegistry.get("/stuck", async () => {
+                    markControllerStarted();
+                    return new Promise<HttpResponse>(() => undefined);
+                }).register();
+            },
+        });
+        const server = await kernel.start();
+        const address = server.address();
+
+        if (address === null || typeof address === "string") {
+            throw new Error("Impossible de récupérer le port");
+        }
+
+        const responsePromise = fetch(`http://127.0.0.1:${address.port}/stuck`);
+
+        await controllerStarted;
+        await kernel.stop();
+
+        await expect(responsePromise).rejects.toThrow();
+        expect(server.listening).toBe(false);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("50 ms"));
+    });
     it("utilise SERVER_HOST sans casser la signature précédente", async () => {
         // Le test modifie l'environnement temporairement puis restaure sa valeur initiale.
         const previousHost = process.env.SERVER_HOST;

@@ -69,6 +69,7 @@ export {
     like,
     ilike,
     contains,
+    fullTextSearch,
     isNull,
     isNotNull,
     inList,

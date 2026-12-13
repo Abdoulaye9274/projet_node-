@@ -31,6 +31,11 @@ export type Condition =
     | { readonly kind: "isNull"; readonly column: Column<unknown> }
     | { readonly kind: "isNotNull"; readonly column: Column<unknown> }
     | { readonly kind: "in"; readonly column: Column<unknown>; readonly values: readonly unknown[] }
+    | {
+          readonly kind: "fullTextSearch";
+          readonly columns: readonly Column<string | null>[];
+          readonly search: string;
+      }
     | { readonly kind: "and"; readonly conditions: readonly Condition[] }
     | { readonly kind: "or"; readonly conditions: readonly Condition[] };
 
@@ -95,6 +100,11 @@ export function contains(column: Column<string | null>, search: string): Conditi
     return compare(column, "ilike", `%${escapeLikePattern(search)}%`);
 }
 
+/** Recherche plein texte PostgreSQL en français, sur un ou plusieurs champs, y compris nullables. */
+export function fullTextSearch(columns: readonly Column<string | null>[], search: string): Condition {
+    return { kind: "fullTextSearch", columns: [...columns], search };
+}
+
 /** `colonne IS NULL` */
 export function isNull(column: Column<unknown>): Condition {
     return { kind: "isNull", column };
@@ -138,6 +148,22 @@ export function conditionToSql(condition: Condition): SqlFragment {
             return concat(columnSql(condition.column), sqlText(" IS NOT NULL"));
         case "in":
             return inListSql(condition.column, condition.values);
+        case "fullTextSearch":
+            if (condition.columns.length === 0) {
+                return sqlText("FALSE");
+            }
+
+            return concat(
+                sqlText("to_tsvector('french', "),
+                joinSql(
+                    condition.columns.map((column) =>
+                        concat(sqlText("COALESCE("), columnSql(column), sqlText(", '')"))),
+                    " || ' ' || ",
+                ),
+                sqlText(") @@ plainto_tsquery('french', "),
+                sqlValue(condition.search),
+                sqlText(")"),
+            );
         case "and":
             return groupSql(condition.conditions, " AND ", "TRUE");
         case "or":

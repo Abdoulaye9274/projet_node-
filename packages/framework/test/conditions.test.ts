@@ -5,6 +5,7 @@ import {
     contains,
     eq,
     eqColumn,
+    fullTextSearch,
     gt,
     gte,
     ilike,
@@ -81,6 +82,37 @@ describe("Comparaison de deux colonnes", () => {
 });
 
 describe("Recherche de texte", () => {
+    it("cherche en plein texte dans plusieurs colonnes, en traitant les champs nullables", () => {
+        expect(render(fullTextSearch([title, summary], "voyage Japon"))).toEqual({
+            text: "to_tsvector('french', COALESCE(\"journeys\".\"title\", '') || ' ' || COALESCE(\"journeys\".\"summary\", '')) @@ plainto_tsquery('french', $1)",
+            values: ["voyage Japon"],
+        });
+    });
+
+    it("lie le texte recherché et conserve la numérotation dans une condition composée", () => {
+        const attack = "Japon'); DROP TABLE journeys; --";
+        const result = render(and(eq(visibility, "public"), fullTextSearch([title], attack)));
+
+        expect(result.text).toBe(
+            "(\"journeys\".\"visibility\" = $1 AND to_tsvector('french', COALESCE(\"journeys\".\"title\", '')) @@ plainto_tsquery('french', $2))",
+        );
+        expect(result.values).toEqual(["public", attack]);
+        expect(result.text).not.toContain(attack);
+    });
+
+    it("une recherche plein texte sans colonne ne correspond à aucune ligne", () => {
+        expect(render(fullTextSearch([], "Japon"))).toEqual({ text: "FALSE", values: [] });
+    });
+
+    it("la recherche plein texte copie la liste des colonnes", () => {
+        const columns = [title, summary];
+        const condition = fullTextSearch(columns, "Japon");
+        columns.length = 0;
+
+        expect(render(condition).text).toContain('"journeys"."title"');
+        expect(render(condition).text).toContain('"journeys"."summary"');
+    });
+
     it("like et ilike lient le motif tel quel", () => {
         expect(render(like(title, "Is%"))).toEqual({ text: '"journeys"."title" LIKE $1', values: ["Is%"] });
         expect(render(ilike(summary, "%nord%"))).toEqual({

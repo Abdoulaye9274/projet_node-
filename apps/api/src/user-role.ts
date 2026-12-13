@@ -8,9 +8,10 @@ import {
     v,
 } from "@projet/framework";
 import { users } from "./database/users.ts";
+import { emailInput } from "./validation/email.ts";
 
 const roleInput = v.object({
-    email: v.string({ maxLength: 254, pattern: /^[^\s@]+@[^\s@]+\.[^\s@]+$/ }),
+    email: emailInput,
     role: v.oneOf(["user", "admin"]),
 });
 

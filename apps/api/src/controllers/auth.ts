@@ -1,5 +1,8 @@
 import {
+    eq,
     fetchAll,
+    fetchFirst,
+    from,
     HttpError,
     insertInto,
     PasswordTooLongError,
@@ -9,30 +12,25 @@ import {
     type Controller,
     type Database,
     type PasswordHasher,
+    type TokenService,
 } from "@projet/framework";
 import { users } from "../database/users.ts";
-import { eq, fetchFirst, from, type TokenService } from "@projet/framework";
+import { emailInput } from "../validation/email.ts";
 
 const registerInput = v.object({
-    email: v.string({
-        maxLength: 254,
-        pattern: /^[^\s@]+@[^\s@]+\.[^\s@]+$/,
-    }),
+    email: emailInput,
     password: v.string({
         minLength: 8,
         maxLength: 72,
     }),
     displayName: v.withDefault(
-        v.string({ minLength: 1, maxLength: 80 }),
+        v.string({ minLength: 1, maxLength: 80, pattern: /\S/ }),
         "Voyageur",
     ),
 });
 
 const loginInput = v.object({
-    email: v.string({
-        maxLength: 254,
-        pattern: /^[^\s@]+@[^\s@]+\.[^\s@]+$/,
-    }),
+    email: emailInput,
     password: v.string(),
 });
 
@@ -51,7 +49,7 @@ export function createRegisterController(
                     insertInto(users, {
                         email: body.email,
                         password_hash: passwordHash,
-                        display_name: body.displayName,
+                        display_name: body.displayName.trim(),
                         role: "user",
                     })
                         .onConflictDoNothing()

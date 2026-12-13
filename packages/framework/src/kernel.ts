@@ -9,6 +9,7 @@ import { pipeline } from "node:stream/promises";
 import { isMultipartFormData } from "./files/multipart.ts";
 import {
     findHeader,
+    hasNoBody,
     isJsonContentType,
     serializeResponseBody,
 } from "./http-response.ts";
@@ -25,6 +26,7 @@ import type {
     HttpResponse,
     Middleware,
     RequestContext,
+    RouteResult,
 } from "./router.ts";
 
 class InvalidJsonBodyError extends Error {}
@@ -32,11 +34,11 @@ class PayloadTooLargeError extends Error {}
 
 async function readRequestBody(
     request: IncomingMessage,
-    maxBodyBytes?: number
+    maxBodyBytes: number
 ): Promise<unknown> {
     const contentLength = request.headers["content-length"];
 
-    if (contentLength !== undefined && maxBodyBytes !== undefined) {
+    if (contentLength !== undefined) {
         const declaredSize = Number(contentLength);
 
         if (
@@ -55,12 +57,9 @@ async function readRequestBody(
     if (isJsonContentType(request.headers["content-type"])) {
         try {
             return JSON.parse(rawBody.toString("utf8"));
-        } catch (error) {
-            if (error instanceof SyntaxError) {
-                throw new InvalidJsonBodyError();
-            }
-
-            throw error;
+        } catch {
+            // Sur une chaîne, JSON.parse n'échoue que sur une syntaxe invalide.
+            throw new InvalidJsonBodyError();
         }
     }
 
@@ -69,75 +68,39 @@ async function readRequestBody(
 
 function readRequestBuffer(
     request: IncomingMessage,
-    maxBodyBytes?: number
+    maxBodyBytes: number
 ): Promise<Buffer> {
+    // Une promesse ne se règle qu'une fois : après un 413, la fin ou l'erreur du flux
+    // n'ont plus d'effet, et les écouteurs peuvent rester attachés jusqu'à la fin de la requête.
     return new Promise((resolve, reject) => {
         const chunks: Buffer[] = [];
         let bodySize = 0;
         let tooLarge = false;
-        let settled = false;
 
-        const cleanup = () => {
-            request.removeListener("data", onData);
-            request.removeListener("end", onEnd);
-            request.removeListener("error", onError);
-            request.removeListener("aborted", onAborted);
-        };
-
-        const onData = (chunk: Buffer | string) => {
+        // Sans setEncoding, une requête HTTP émet toujours des Buffer.
+        request.on("data", (chunk: Buffer) => {
             if (tooLarge) {
+                // Le reste du corps est lu sans être gardé : la connexion reste dans un
+                // état cohérent et la réponse 413 peut être envoyée.
                 return;
             }
 
-            const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            bodySize += chunk.length;
 
-            if (
-                maxBodyBytes !== undefined &&
-                bodySize + buffer.length > maxBodyBytes
-            ) {
+            if (bodySize > maxBodyBytes) {
                 tooLarge = true;
                 chunks.length = 0;
-                settled = true;
                 reject(new PayloadTooLargeError());
-                request.resume();
                 return;
             }
 
-            bodySize += buffer.length;
-            chunks.push(buffer);
-        };
-
-        const onEnd = () => {
-            cleanup();
-
-            if (!settled) {
-                settled = true;
-                resolve(Buffer.concat(chunks));
-            }
-        };
-
-        const onError = (error: Error) => {
-            cleanup();
-
-            if (!settled) {
-                settled = true;
-                reject(error);
-            }
-        };
-
-        const onAborted = () => {
-            cleanup();
-
-            if (!settled) {
-                settled = true;
-                reject(new Error("La requête HTTP a été interrompue"));
-            }
-        };
-
-        request.on("data", onData);
-        request.once("end", onEnd);
-        request.once("error", onError);
-        request.once("aborted", onAborted);
+            chunks.push(chunk);
+        });
+        request.once("end", () => resolve(Buffer.concat(chunks)));
+        request.once("error", reject);
+        request.once("aborted", () =>
+            reject(new Error("La requête HTTP a été interrompue"))
+        );
         request.resume();
     });
 }
@@ -155,12 +118,19 @@ async function sendHttpResponse(
     httpResponse: HttpResponse
 ): Promise<void> {
     // Ce point est l'unique frontière où HttpResponse devient un ServerResponse Node.js.
-    const headers = httpResponse.headers ?? {};
+    const headers = { ...httpResponse.headers };
     const contentType = findHeader(headers, "Content-Type");
     const contentEncoding = findHeader(headers, "Content-Encoding");
-    let body: string | Uint8Array | Readable;
+    let body: string | Uint8Array | Readable | undefined;
 
-    if (contentEncoding !== undefined) {
+    if (hasNoBody(httpResponse)) {
+        // Un flux jamais lu garderait son fichier ouvert.
+        if (httpResponse.body instanceof Readable) {
+            httpResponse.body.destroy();
+        }
+
+        body = undefined;
+    } else if (contentEncoding !== undefined) {
         if (!(httpResponse.body instanceof Uint8Array)) {
             throw new TypeError(
                 "Une réponse encodée doit contenir un tableau d'octets"
@@ -176,7 +146,7 @@ async function sendHttpResponse(
 
     response.statusCode = httpResponse.status ?? 200;
 
-    if (contentType === undefined) {
+    if (contentType === undefined && body !== undefined) {
         response.setHeader(
             "Content-Type",
             body instanceof Readable
@@ -209,15 +179,12 @@ function withSecurityHeaders(
     httpResponse: HttpResponse,
     securityHeaders: Record<string, string>
 ): HttpResponse {
-    const headers = { ...(httpResponse.headers ?? {}) };
-
-    for (const [name, value] of Object.entries(securityHeaders)) {
-        if (findHeader(headers, name) === undefined) {
-            headers[name] = value;
-        }
-    }
-
-    return { ...httpResponse, headers };
+    // Utilisé seulement pour les réponses d'erreur que le kernel construit lui-même, sans
+    // en-têtes : les en-têtes de sécurité s'y ajoutent sans rien remplacer.
+    return {
+        ...httpResponse,
+        headers: { ...securityHeaders, ...httpResponse.headers },
+    };
 }
 
 async function sendInternalServerError(
@@ -256,25 +223,48 @@ function createFrameworkMiddlewares(config: FrameworkConfig): Middleware[] {
     ];
 }
 
+// Le contrôleur à appeler selon l'issue de la résolution : celui de la route, ou une
+// réponse d'erreur construite par le kernel.
+function controllerFor(result: RouteResult): Controller {
+    switch (result.status) {
+        case 200:
+            return result.route.handler;
+        case 400:
+            // Un paramètre de route contient un encodage invalide (« %E0%A4%A »).
+            return () =>
+                createErrorResponse(
+                    400,
+                    "INVALID_PATH",
+                    "The request path contains an invalid percent-encoding."
+                );
+        case 404:
+            return () => createErrorResponse(404, "NOT_FOUND", "Not Found");
+        case 405: {
+            const allowedMethods = result.allowedMethods;
+
+            return () => ({
+                ...createErrorResponse(
+                    405,
+                    "METHOD_NOT_ALLOWED",
+                    "Method Not Allowed",
+                    { allowedMethods }
+                ),
+                headers: { Allow: allowedMethods.join(", ") },
+            });
+        }
+    }
+}
+
 async function handleRequest(
     request: IncomingMessage,
     response: ServerResponse,
     config: FrameworkConfig,
     frameworkMiddlewares: Middleware[]
 ): Promise<void> {
-    const method = request.method;
-    const url = request.url;
-
-    if (method === undefined || url === undefined) {
-        await sendHttpResponse(
-            response,
-            withSecurityHeaders(
-                createErrorResponse(400, "BAD_REQUEST", "Bad Request"),
-                config.securityHeaders
-            )
-        );
-        return;
-    }
+    // Pour une requête reçue par un http.Server, Node.js renseigne toujours la méthode et
+    // l'URL : leur type ne les rend optionnelles que pour les requêtes créées côté client.
+    const method = request.method as string;
+    const url = request.url as string;
 
     const queryIndex = url.indexOf("?");
     // La query string contient des filtres, mais ne fait pas partie du chemin de route.
@@ -285,7 +275,6 @@ async function handleRequest(
     );
     const result = routeRegistry.resolve(method, path);
 
-    const remoteAddress = request.socket.remoteAddress;
     const context: RequestContext = {
         method,
         url,
@@ -294,7 +283,7 @@ async function handleRequest(
         query,
         headers: request.headers,
         body: undefined,
-        ...(remoteAddress === undefined ? {} : { ip: remoteAddress }),
+        ip: request.socket.remoteAddress,
         ...(result.route === undefined
             ? {}
             : { routeName: result.route.name ?? result.route.path }),
@@ -304,32 +293,7 @@ async function handleRequest(
             config.api.defaultVersion,
     };
 
-    let controller: Controller;
-
-    if (result.status === 404) {
-        controller = () =>
-            createErrorResponse(404, "NOT_FOUND", "Not Found");
-    } else if (result.status === 405) {
-        const allowedMethods = result.allowedMethods;
-
-        if (allowedMethods === undefined) {
-            throw new Error("La résolution 405 ne contient aucune méthode autorisée");
-        }
-
-        controller = () => ({
-            ...createErrorResponse(
-                405,
-                "METHOD_NOT_ALLOWED",
-                "Method Not Allowed",
-                { allowedMethods }
-            ),
-            headers: { Allow: allowedMethods.join(", ") },
-        });
-    } else if (result.status === 200 && result.route !== undefined) {
-        controller = result.route.handler;
-    } else {
-        throw new Error("Résultat de résolution de route invalide");
-    }
+    const controller = controllerFor(result);
 
     // Un préflight OPTIONS ne correspond à aucune route (405) : il ne traverse
     // que les middlewares globaux, où le CORS du framework lui répond.
@@ -345,7 +309,7 @@ async function handleRequest(
         context,
         middlewares,
         async () => {
-            if (result.status !== 200 || result.route === undefined) {
+            if (result.status !== 200) {
                 return controller(context);
             }
 
@@ -433,10 +397,11 @@ function startServerWithConfig(
                               config.securityHeaders
                           );
 
+                // Si même cette réponse ne peut pas être envoyée (détails d'erreur impossibles
+                // à sérialiser, par exemple), la connexion est fermée.
                 void sending.catch((sendError: unknown) => {
-                    response.destroy(
-                        sendError instanceof Error ? sendError : undefined
-                    );
+                    console.error(sendError);
+                    response.destroy();
                 });
             });
         });
@@ -464,15 +429,33 @@ export function startServer(port: number, host?: string): Promise<Server> {
     return startServerWithConfig(config, port, host ?? config.server.host);
 }
 
-export function stopServer(server: Server): Promise<void> {
+/**
+ * Arrête le serveur : il n'accepte plus de connexion et attend la fin des requêtes en cours.
+ * Avec `timeoutMs`, les connexions encore ouvertes après ce délai sont coupées, pour qu'une
+ * requête bloquée (client lent, appel qui ne répond pas) n'empêche pas l'arrêt indéfiniment.
+ */
+export function stopServer(server: Server, timeoutMs?: number): Promise<void> {
     return new Promise((resolve, reject) => {
+        let forceTimer: NodeJS.Timeout | undefined;
+
         server.close((error) => {
+            clearTimeout(forceTimer);
+
             if (error) {
                 reject(error);
             } else {
                 resolve();
             }
         });
+
+        if (timeoutMs !== undefined) {
+            forceTimer = setTimeout(() => {
+                console.warn(
+                    `Arrêt du serveur : requêtes encore en cours après ${timeoutMs} ms, connexions coupées.`
+                );
+                server.closeAllConnections();
+            }, timeoutMs);
+        }
     });
 }
 
@@ -513,11 +496,12 @@ export function createKernel(options: KernelOptions = {}): Kernel {
         server = undefined;
         database = undefined;
 
-        // server.close attend les requêtes en cours avant de fermer la base.
+        // server.close attend les requêtes en cours, au plus config.shutdown.timeoutMs,
+        // avant de fermer la base.
         stopPromise = (async () => {
             try {
                 if (runningServer !== undefined) {
-                    await stopServer(runningServer);
+                    await stopServer(runningServer, config.shutdown.timeoutMs);
                 }
             } finally {
                 if (openedDatabase !== undefined) {

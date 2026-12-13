@@ -149,7 +149,12 @@ describe("Kernel : en-têtes de sécurité et CORS", () => {
             });
 
             expect(response.status).toBe(403);
-            expect(await response.json()).toEqual({ error: "Forbidden" });
+            expect(await response.json()).toEqual({
+                error: {
+                    code: "CORS_ORIGIN_NOT_ALLOWED",
+                    message: "This origin is not allowed to call the API.",
+                },
+            });
             expect(response.headers.get("access-control-allow-origin")).toBeNull();
             expectDefaultSecurityHeaders(response);
             expect(handler).not.toHaveBeenCalled();

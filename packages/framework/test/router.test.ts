@@ -214,6 +214,26 @@ describe("Routes dynamiques", () => {
             stepId: "3",
         });
     });
+    it("décode les paramètres encodés dans l'URL", () => {
+        expect(extractParams("/journeys/{slug}", "/journeys/a%20b%26c")).toEqual({ slug: "a b&c" });
+        expect(extractParams("/exports/{name}.csv", "/exports/mes%20carnets.csv")).toEqual({
+            name: "mes carnets",
+        });
+        expect(extractParams("/files/{path...}", "/files/my%20files/photo%201.png")).toEqual({
+            path: "my files/photo 1.png",
+        });
+    });
+    it("répond 400 quand un paramètre contient un encodage invalide", () => {
+        const routes: Route[] = [
+            {
+                method: "GET",
+                path: "/journeys/{id}",
+                handler: makeHandler("Détail du carnet"),
+            },
+        ];
+
+        expect(resolveRoute(routes, "GET", "/journeys/%E0%A4%A")).toEqual({ status: 400 });
+    });
     it("transmet les paramètres extraits dans le résultat", () => {
         const routes: Route[] = [
             {

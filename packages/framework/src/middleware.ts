@@ -1,4 +1,5 @@
 import { Readable } from "node:stream";
+import { promisify } from "node:util";
 import {
     brotliCompress,
     deflate,
@@ -6,6 +7,7 @@ import {
 } from "node:zlib";
 import {
     findHeader,
+    hasNoBody,
     mergeVary,
     serializeResponseBody,
     updateHeader,
@@ -18,10 +20,18 @@ export type RateLimitOptions = {
     windowMs: number;
 };
 
+// Demandes encore dans la fenêtre, de la plus ancienne à la plus récente. Une entrée vide
+// est supprimée : le type garantit qu'il reste toujours au moins une demande.
+type Timestamps = [number, ...number[]];
+
 type RateLimitEntry = {
-    timestamps: number[];
+    timestamps: Timestamps;
     timer?: ReturnType<typeof setTimeout>;
 };
+
+function isNonEmpty(values: number[]): values is Timestamps {
+    return values.length > 0;
+}
 
 export type RateLimitMiddleware = Middleware & {
     clear: () => void;
@@ -48,82 +58,53 @@ export function createRateLimiter(
 
     const entries = new Map<string, RateLimitEntry>();
 
-    function scheduleExpiration(
-        key: string,
-        entry: RateLimitEntry
-    ): void {
-        if (entry.timer !== undefined) {
-            clearTimeout(entry.timer);
-        }
+    function recentTimestamps(timestamps: number[], now: number): Timestamps | undefined {
+        // La fenêtre glissante retire les demandes plus anciennes que windowMs.
+        const recent = timestamps.filter(
+            (timestamp) => timestamp > now - options.windowMs
+        );
 
-        const oldestTimestamp = entry.timestamps[0];
+        return isNonEmpty(recent) ? recent : undefined;
+    }
 
-        if (oldestTimestamp === undefined) {
-            entries.delete(key);
-            return;
-        }
+    function scheduleExpiration(key: string, entry: RateLimitEntry): void {
+        clearTimeout(entry.timer);
 
+        // Le timer se déclenche quand la plus ancienne demande sort de la fenêtre.
         const delay = Math.max(
             0,
-            oldestTimestamp + options.windowMs - Date.now()
+            entry.timestamps[0] + options.windowMs - Date.now()
         );
 
         entry.timer = setTimeout(() => {
-            if (entries.get(key) !== entry) {
-                return;
-            }
+            const recent = recentTimestamps(entry.timestamps, Date.now());
 
-            const cutoff = Date.now() - options.windowMs;
-            entry.timestamps = entry.timestamps.filter(
-                (timestamp) => timestamp > cutoff
-            );
-
-            if (entry.timestamps.length === 0) {
+            if (recent === undefined) {
                 entries.delete(key);
                 return;
             }
 
+            entry.timestamps = recent;
             scheduleExpiration(key, entry);
         }, delay + 1);
-        entry.timer.unref?.();
+        // Le timer ne retient pas le processus à l'arrêt.
+        entry.timer.unref();
     }
 
     const middleware: RateLimitMiddleware = async (context, next) => {
         const key = context.ip ?? "unknown";
         const now = Date.now();
-        let entry = entries.get(key);
+        const entry = entries.get(key);
+        const recent =
+            entry === undefined
+                ? undefined
+                : recentTimestamps(entry.timestamps, now);
 
-        if (entry !== undefined) {
-            // La fenêtre glissante retire les demandes anciennes à chaque appel.
-            entry.timestamps = entry.timestamps.filter(
-                (timestamp) => timestamp > now - options.windowMs
-            );
-
-            if (entry.timestamps.length === 0) {
-                if (entry.timer !== undefined) {
-                    clearTimeout(entry.timer);
-                }
-
-                entries.delete(key);
-                entry = undefined;
-            }
-        }
-
-        if (entry === undefined) {
-            entry = { timestamps: [] };
-            entries.set(key, entry);
-        }
-
-        if (entry.timestamps.length >= options.maxRequests) {
-            const oldestTimestamp = entry.timestamps[0] ?? now;
+        if (recent !== undefined && recent.length >= options.maxRequests) {
             const retryAfter = Math.max(
                 1,
-                Math.ceil(
-                    (oldestTimestamp + options.windowMs - now) / 1000
-                )
+                Math.ceil((recent[0] + options.windowMs - now) / 1000)
             );
-
-            scheduleExpiration(key, entry);
 
             return {
                 ...createErrorResponse(
@@ -135,17 +116,20 @@ export function createRateLimiter(
             };
         }
 
-        entry.timestamps.push(now);
-        scheduleExpiration(key, entry);
+        const timestamps: Timestamps =
+            recent === undefined ? [now] : [...recent, now];
+        const updated = entry ?? { timestamps };
+
+        updated.timestamps = timestamps;
+        entries.set(key, updated);
+        scheduleExpiration(key, updated);
 
         return next();
     };
 
     middleware.clear = () => {
         for (const entry of entries.values()) {
-            if (entry.timer !== undefined) {
-                clearTimeout(entry.timer);
-            }
+            clearTimeout(entry.timer);
         }
 
         entries.clear();
@@ -257,7 +241,14 @@ function selectEncoding(
 }
 
 function isCompressible(contentType: string): boolean {
-    const mediaType = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+    const parametersStart = contentType.indexOf(";");
+    const mediaType = (
+        parametersStart === -1
+            ? contentType
+            : contentType.slice(0, parametersStart)
+    )
+        .trim()
+        .toLowerCase();
 
     return (
         mediaType.startsWith("text/") ||
@@ -269,28 +260,11 @@ function isCompressible(contentType: string): boolean {
     );
 }
 
-function compress(
-    body: Uint8Array,
-    encoding: ContentEncoding
-): Promise<Buffer> {
-    return new Promise((resolve, reject) => {
-        const callback = (error: Error | null, result: Buffer) => {
-            if (error !== null) {
-                reject(error);
-            } else {
-                resolve(result);
-            }
-        };
-
-        if (encoding === "br") {
-            brotliCompress(body, callback);
-        } else if (encoding === "gzip") {
-            gzip(body, callback);
-        } else {
-            deflate(body, callback);
-        }
-    });
-}
+const COMPRESSORS: Record<ContentEncoding, (body: Uint8Array) => Promise<Buffer>> = {
+    br: promisify(brotliCompress),
+    gzip: promisify(gzip),
+    deflate: promisify(deflate),
+};
 
 export function createCompressionMiddleware(
     options: CompressionOptions = {}
@@ -319,11 +293,10 @@ export function createCompressionMiddleware(
         const headers = { ...(response.headers ?? {}) };
         mergeVary(headers, "Accept-Encoding");
 
-        // Un corps en flux (fichier servi par files.serve) n'est jamais compressé :
-        // il faudrait le lire en entier, ce que le flux sert justement à éviter.
+        // Rien à compresser sans corps. Un corps en flux (fichier servi par files.serve) n'est
+        // jamais compressé : il faudrait le lire en entier, ce que le flux sert justement à éviter.
         if (
-            response.status === 204 ||
-            response.status === 304 ||
+            hasNoBody(response) ||
             response.body instanceof Readable ||
             findHeader(headers, "Content-Encoding") !== undefined
         ) {
@@ -354,7 +327,7 @@ export function createCompressionMiddleware(
             return { ...response, headers };
         }
 
-        const compressedBody = await compress(rawBody, encoding);
+        const compressedBody = await COMPRESSORS[encoding](rawBody);
 
         updateHeader(headers, "Content-Type", contentType);
         updateHeader(headers, "Content-Encoding", encoding);

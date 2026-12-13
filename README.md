@@ -7,6 +7,21 @@ Framework HTTP développé en TypeScript
 - packages/framework : framework HTTP réutilisable
 - apps/api : application de carnet de voyage
 
+## Tests
+
+```bash
+npm test
+```
+
+Lance les tests vitest du framework avec la mesure de couverture (`@vitest/coverage-v8`). La
+commande échoue si une ligne, une branche, une fonction ou une instruction de
+`packages/framework/src` n'est pas couverte : le seuil est de 100 % (`packages/framework/vitest.config.ts`).
+Le rapport détaillé est écrit dans `packages/framework/coverage/index.html`. `npm run test:watch -w
+@projet/framework` relance les tests à chaque modification.
+
+Aucune exclusion de couverture n'est utilisée : une branche que les tests ne peuvent pas atteindre
+est retirée du code plutôt qu'ignorée.
+
 ## Base de données et Query Builder
 
 Le framework gère lui-même la connexion à PostgreSQL (module `pg`) et fournit un Query Builder
@@ -272,12 +287,15 @@ dans le dossier des sources, qui n'existe pas dans l'image de production.
 Le framework expose `createKernel`, `routeRegistry`, `RequestContext`, `Controller`,
 `HttpResponse` et `HttpError` depuis `@projet/framework`. Le kernel charge la
 configuration une fois, ouvre la base si `DATABASE_URL` est définie, enregistre les
-routes puis démarre le serveur. Son arrêt attend la fin des requêtes en cours avant de
+routes puis démarre le serveur. Son arrêt attend la fin des requêtes en cours, au plus
+`SHUTDOWN_TIMEOUT_MS` (5 secondes par défaut, sous les 10 secondes que Docker laisse avant `SIGKILL`), avant de couper les connexions restantes et de
 fermer la base.
 
 Une route reçoit un `RequestContext` et retourne une `HttpResponse`, avec statut 200
 par défaut. Les réponses sont sérialisées en JSON par défaut; un `Content-Type`
-explicite permet d'envoyer du texte, des octets ou un flux `Readable`. Les erreurs
+explicite permet d'envoyer du texte, des octets ou un flux `Readable`. Une réponse sans `body`,
+ou de statut 204 ou 304, part sans corps ni `Content-Type` : `{ status: 204 }` suffit après une
+suppression. Un `null` explicite reste envoyé comme le JSON `null`. Les erreurs
 HTTP partagent la forme `{ error: { code, message, details? } }`; un contrôleur peut
 lever `new HttpError(status, code, message, details)`.
 
@@ -285,6 +303,11 @@ Les routes simples déclarées sur `/users` sont aussi accessibles sur
 `/<API_DEFAULT_VERSION>/users`, et `urlFor` génère ce chemin versionné. Les corps de
 requête JSON sont analysés avant l'appel du contrôleur et un JSON invalide produit une
 réponse 400.
+
+Les paramètres de route arrivent décodés dans `context.params` : `/journeys/a%20b` donne
+`{ id: "a b" }`, la valeur que `urlFor` avait encodée. Le routeur décode une seule fois ; un
+contrôleur ne doit pas décoder à nouveau. Un encodage invalide (`%E0%A4%A`) produit une réponse
+400 `INVALID_PATH`.
 
 ## Routes nommées et groupes
 
@@ -315,7 +338,8 @@ Les middlewares globaux s'ajoutent avec `routeRegistry.use(...)`. Le framework f
 `createRateLimiter`, `createLoggerMiddleware` et `createCompressionMiddleware`.
 Le rate limiter expose `.clear()` pour arrêter ses timers et isoler les tests.
 
-`HTTP_MAX_BODY_SIZE_BYTES` limite la taille des corps lus en mémoire (réponse 413). Un
+`HTTP_MAX_BODY_SIZE_BYTES` limite la taille des corps lus en mémoire (réponse 413), à 1 Mio
+par défaut. Un
 formulaire `multipart/form-data` n'y est pas soumis : il est lu en flux, avec les limites des
 fichiers téléversés (voir « Téléversement et service de fichiers »).
 
@@ -528,7 +552,8 @@ choisir sa propre valeur.
 - CORS inactif : aucun en-tête CORS n'est ajouté, et le navigateur bloque les appels venant d'une
   autre origine. Un préflight reçoit le 405 du routeur.
 - Requête sans `Origin` (curl, autre serveur, `GET` de même origine) : rien n'est vérifié.
-- `Origin` hors de la liste : réponse 403 `{ "error": "Forbidden" }`, sans appeler la suite de la
+- `Origin` hors de la liste : réponse 403 au format d'erreur commun, code
+  `CORS_ORIGIN_NOT_ALLOWED`, sans appeler la suite de la
   chaîne. C'est vrai aussi pour un `POST` de même origine, que le navigateur envoie avec `Origin` :
   l'origine du front doit figurer dans la liste.
 - Préflight d'une origine autorisée (`OPTIONS` avec `Access-Control-Request-Method`) : 204 avec
@@ -712,5 +737,3 @@ corps tels quels.
   autre chose après. `X-Content-Type-Options: nosniff` et la CSP par défaut empêchent le navigateur
   d'en exécuter le contenu.
 - Si le processus s'arrête brutalement pendant une réception, le fichier partiel reste sur le disque.
-- Les autres erreurs du framework (`{ error: "Not Found" }`…) n'utilisent pas encore le format
-  `{ error: { code, message, details } }`.

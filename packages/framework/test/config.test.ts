@@ -24,6 +24,7 @@ describe("Configuration du framework", () => {
             COMPRESSION_ENABLED: "false",
             COMPRESSION_MIN_SIZE_BYTES: "512",
             HTTP_MAX_BODY_SIZE_BYTES: "8192",
+            SHUTDOWN_TIMEOUT_MS: "2500",
             API_DEFAULT_VERSION: "v2",
         });
 
@@ -53,6 +54,7 @@ describe("Configuration du framework", () => {
             rateLimit: { maxRequests: 25, windowMs: 5000 },
             compression: { enabled: false, minimumSizeBytes: 512 },
             http: { maxBodyBytes: 8192 },
+            shutdown: { timeoutMs: 2500 },
             api: { defaultVersion: "v2" },
         });
     });
@@ -62,8 +64,16 @@ describe("Configuration du framework", () => {
 
         expect(config.jwt.secret).toBeUndefined();
         expect(config.database).toBeUndefined();
-        expect(config.http.maxBodyBytes).toBeUndefined();
+        // Limite et délai sûrs par défaut : 1 Mio de corps JSON, 5 secondes pour s'arrêter.
+        expect(config.http.maxBodyBytes).toBe(1024 * 1024);
+        expect(config.shutdown.timeoutMs).toBe(5_000);
         expect(config.server.port).toBe(3000);
+    });
+
+    it("accepte « * » dans CORS_ORIGINS pour autoriser toutes les origines", () => {
+        const config = loadConfig({ CORS_ENABLED: "true", CORS_ORIGINS: "*, ,https://example.com" });
+
+        expect(config.cors).toEqual({ enabled: true, allowedOrigins: ["*", "https://example.com"] });
     });
 
     it.each([
@@ -75,8 +85,18 @@ describe("Configuration du framework", () => {
         [{ API_DEFAULT_VERSION: "latest" }, "API_DEFAULT_VERSION"],
         [{ CORS_ENABLED: "true" }, "CORS_ORIGINS"],
         [{ HTTP_MAX_BODY_SIZE_BYTES: "0" }, "HTTP_MAX_BODY_SIZE_BYTES"],
+        [{ SHUTDOWN_TIMEOUT_MS: "-1" }, "SHUTDOWN_TIMEOUT_MS"],
         [{ RATE_LIMIT_WINDOW_MS: "2147483648" }, "RATE_LIMIT_WINDOW_MS"],
         [{ UPLOAD_ALLOWED_TYPES: "not-a-mime-type" }, "UPLOAD_ALLOWED_TYPES"],
+        [{ SERVER_HOST: "   " }, "SERVER_HOST"],
+        [{ COMPRESSION_ENABLED: "yes" }, "COMPRESSION_ENABLED"],
+        [{ CORS_ORIGINS: "ftp://files.example.com" }, "CORS_ORIGINS"],
+        [{ CORS_ORIGINS: "https://example.com/app" }, "CORS_ORIGINS"],
+        [{ CORS_ORIGINS: "pas une url" }, "CORS_ORIGINS"],
+        [{ SECURITY_HEADERS: "{pas du json" }, "SECURITY_HEADERS"],
+        [{ SECURITY_HEADERS: JSON.stringify({ "Mauvais Nom": "x" }) }, "SECURITY_HEADERS"],
+        [{ SECURITY_HEADERS: JSON.stringify({ "X-Test": 1 }) }, "SECURITY_HEADERS"],
+        [{ SECURITY_HEADERS: JSON.stringify({ "X-Test": "a\r\nSet-Cookie: x" }) }, "SECURITY_HEADERS"],
     // Chaque cas vérifie que l'erreur désigne la variable à corriger.
     ])("rejette une configuration invalide en nommant le paramètre", (env, name) => {
         expect(() => loadConfig(env)).toThrow(name);
